@@ -1,67 +1,111 @@
 function getCsrfToken() {
   const cookies = document.cookie.split(';');
   for (const cookie of cookies) {
-    const [name, value] = cookie.trim().split('=');
+    const trimmed = cookie.trim();
+    const eqIndex = trimmed.indexOf('=');
+    if (eqIndex === -1) continue;
+    const name = trimmed.slice(0, eqIndex);
     if (name === 'ct0') {
-      return decodeURIComponent(value);
+      try {
+        return decodeURIComponent(trimmed.slice(eqIndex + 1));
+      } catch {
+        return null;
+      }
     }
   }
   return null;
 }
 
-function findVideoUrlInResponse(data, tweetId, parsePath) {
+function isMediaObject(item) {
+  return Boolean(item && typeof item === 'object' && (typeof item.type === 'string' || item.video_info));
+}
+
+function getMediaFromResult(result) {
+  if (!result || typeof result !== 'object') return null;
+  if (Array.isArray(result.media_entities2) && result.media_entities2.some(isMediaObject)) {
+    return result.media_entities2;
+  }
+  if (Array.isArray(result.tweet?.media_entities2) && result.tweet.media_entities2.some(isMediaObject)) {
+    return result.tweet.media_entities2;
+  }
+  const legacyMedia = result.legacy?.extended_entities?.media || result.tweet?.legacy?.extended_entities?.media;
+  return Array.isArray(legacyMedia) ? legacyMedia : null;
+}
+
+function extractResolution(url) {
+  const match = url.match(/(\d+)x(\d+)\//);
+  return match ? `${match[1]}x${match[2]}` : null;
+}
+
+function findVideosInResponse(data, tweetId, parsePath) {
   try {
     let media = null;
 
     if (parsePath === 'data.tweetResult.result') {
-      const result = data?.data?.tweetResult?.result;
-      if (!result) {
-        return null;
-      }
-      const legacy = result.legacy || result.tweet?.legacy;
-      media = legacy?.extended_entities?.media;
+      media = getMediaFromResult(data?.data?.tweetResult?.result);
     } else {
       const instructions = data?.data?.threaded_conversation_with_injections_v2?.instructions;
       if (!instructions || !Array.isArray(instructions)) {
-        return null;
+        return [];
       }
       const addEntriesInstruction = instructions.find(i => i.type === 'TimelineAddEntries');
       if (!addEntriesInstruction || !Array.isArray(addEntriesInstruction.entries)) {
-        return null;
+        return [];
       }
-      const targetEntry = addEntriesInstruction.entries.find(e => e.entryId && e.entryId.includes(tweetId));
+      const exactEntryId = `tweet-${tweetId}`;
+      const targetEntry = addEntriesInstruction.entries.find(e => e.entryId === exactEntryId)
+        || addEntriesInstruction.entries.find(e => e.entryId && e.entryId.includes(tweetId));
       if (!targetEntry) {
-        return null;
+        return [];
       }
       const tweetResults = targetEntry.content?.itemContent?.tweet_results;
       if (!tweetResults) {
-        return null;
+        return [];
       }
-      const legacy = tweetResults.result?.tweet?.legacy || tweetResults.result?.legacy;
-      media = legacy?.extended_entities?.media;
+      media = getMediaFromResult(tweetResults.result);
     }
 
     if (!media || !Array.isArray(media)) {
-      return null;
+      return [];
     }
 
+    const videos = [];
+    let videoIndex = 0;
+
     for (const mediaItem of media) {
-      if (mediaItem.type === 'video' || mediaItem.type === 'animated_gif') {
-        const videoInfo = mediaItem.video_info;
-        if (videoInfo && videoInfo.variants) {
-          const mp4Variants = videoInfo.variants.filter(v => v.content_type === 'video/mp4');
-          if (mp4Variants.length > 0) {
-            mp4Variants.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-            return mp4Variants[0].url;
+      if (!mediaItem || (mediaItem.type !== 'video' && mediaItem.type !== 'animated_gif')) continue;
+      const currentIndex = videoIndex;
+      videoIndex += 1;
+
+      const variants = mediaItem.video_info?.variants;
+      if (!Array.isArray(variants) || variants.length === 0) continue;
+
+      let bestVariant = null;
+      let maxBitrate = -1;
+      for (const variant of variants) {
+        if (variant && variant.content_type === 'video/mp4' && typeof variant.url === 'string') {
+          const bitrate = variant.bitrate || 0;
+          if (!bestVariant || bitrate >= maxBitrate) {
+            bestVariant = variant;
+            maxBitrate = bitrate;
           }
         }
       }
+
+      if (bestVariant) {
+        videos.push({
+          videoUrl: bestVariant.url,
+          resolution: extractResolution(bestVariant.url),
+          mediaIndex: currentIndex,
+          poster: mediaItem.media_url_https || mediaItem.media_url || null
+        });
+      }
     }
 
-    return null;
+    return videos;
   } catch (error) {
     console.error('解析视频URL失败:', error);
-    return null;
+    return [];
   }
 }
 
@@ -74,12 +118,12 @@ async function callTwitterAPI(csrfToken, api, tweetId) {
   }
 
   const response = await fetch(url.href, {
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA',
       'x-twitter-active-user': 'yes',
-      'x-csrf-token': csrfToken,
-      'User-Agent': navigator.userAgent
+      'x-csrf-token': csrfToken
     }
   });
 
@@ -90,10 +134,10 @@ async function callTwitterAPI(csrfToken, api, tweetId) {
   }
 
   const data = await response.json();
-  return findVideoUrlInResponse(data, tweetId, api.parsePath);
+  return findVideosInResponse(data, tweetId, api.parsePath);
 }
 
-export async function fetchVideoUrlFromTwitterAPI(tweetId) {
+export async function fetchVideosFromTwitterAPI(tweetId) {
   try {
     const csrfToken = getCsrfToken();
     if (!csrfToken) {
@@ -194,18 +238,23 @@ export async function fetchVideoUrlFromTwitterAPI(tweetId) {
 
     for (const api of apis) {
       try {
-        const videoUrl = await callTwitterAPI(csrfToken, api, tweetId);
-        if (videoUrl) {
-          return videoUrl;
+        const videos = await callTwitterAPI(csrfToken, api, tweetId);
+        if (videos.length > 0) {
+          return videos;
         }
       } catch (error) {
         console.log(`${api.QUERY_NAME} 失败:`, error.message);
       }
     }
 
-    return null;
+    return [];
   } catch (error) {
     console.error('调用Twitter API失败:', error);
-    return null;
+    return [];
   }
+}
+
+export async function fetchVideoUrlFromTwitterAPI(tweetId) {
+  const videos = await fetchVideosFromTwitterAPI(tweetId);
+  return videos[0]?.videoUrl || null;
 }

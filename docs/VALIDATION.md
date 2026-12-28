@@ -61,3 +61,20 @@
 - GitHub 镜像：同上 hash，已核验（github：rayleighzhongrui/DownloadTwitterPictur）。
 - 商店：ZIP（SHA-256 `a6f34201…`，117.47 KB）已上传为草稿 v1.4.1 并提交审核，状态 **Pending review**；Published 仍为 1.3.1。**待审核 ≠ 已上线**，通过后按勾选自动发布。
 - 商店上传方式备注：开发者后台的文件输入框会吞掉 CDP setFileInputFiles 与跨调用 DataTransfer 注入；成功路径是打开上传对话框后在同一渲染周期内注入 File 并派发 change 事件（成功后输入框被清空并跳转，Package 页 Draft 变为 1.4.1）。
+
+## 1.4.2 范围与执行记录（`fix/x-web-1.4.2` 分支）
+
+- 目标：在保持 `responsive-web` 兼容的基础上落地 2026 `x-web` 双轨探测与媒体解析、引用推文隔离（保留外层 `<a role="link">`）、`format=webp` 404 回退（`jpg` → `png`）、多视频捕获与匹配、按需挂载 `message` 监听与来源/URL 收紧、`twitter-api.js` 凭证与 `ct0` 加固。
+- 自动验证（实跑）：
+  - `npm run lint`（`eslint src tests scripts`）：通过（0 error / 0 warning）。
+  - `npm test`（`vitest run`）：**17 个测试文件 / 173 项全部通过**（含新增 `tests/inject.test.js` 3 项，以及扩展的 `twitter-detector` 13 项、`twitter-platform` 9 项、`twitter-api` 7 项）。
+  - `npm run release`（含 `lint` + `test` + `build` + `verify-release.js`）：通过。
+  - 构建产物体积：`content.js` 54.25 KB、`background.js` 18.11 KB、`popup.js` 12.41 KB。
+  - 发布包：`DownloadTwitterPicture-v1.4.2.zip`，125.76 KB，SHA-256 `22a56bee22e6c24c701000a5108f5b9adf6aa03969a2e462790a0249a8a737e2`；`scripts/verify-release.js` 校验版本三处一致（`1.4.2`）、包内字节与工作区一致、路径安全、JS 语法可解析，校验和写入 `DownloadTwitterPicture-v1.4.2.zip.sha256`。
+- 关键实现说明：
+  - `src/platforms/twitter/twitter-platform.js` 监听校验使用 `(event.source === window || (event.currentTarget && event.source === event.currentTarget))` 并校验 `event.origin === window.location.origin`（兼容 Vitest `happy-dom` 的 Proxy `window` 与浏览器同窗模型，同时拒绝 `source: null`、跨窗与伪造 origin 消息）。
+  - `inject.js` 保持 classic script 无 ESM `export`，`tests/inject.test.js` 通过 `vm.runInContext` 直接验证原始 `inject.js`。
+- 真实浏览器与外部状态：
+  - 真实 Chrome 1.4.2 扩展重载 E2E（含 `x.com` / 新版 `x-web` 灰度页与 `pixiv.net` 回归）：`NOT_RUN`（本阶段为隔离工作树代码实现与单测/构建验收，未触碰 7391 或用户主浏览器扩展）。
+  - Chrome Web Store 上传 / 提审 / 远端推送 / 合并 `main`：`NOT_RUN`（按任务约束仅在 `fix/x-web-1.4.2` 提交）。
+  - Win10 实机：`NOT_RUN`。
