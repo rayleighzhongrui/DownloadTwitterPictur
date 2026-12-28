@@ -258,6 +258,109 @@ describe('TwitterPlatform 图片与多视频下载行为', () => {
     document.body.removeChild(article);
   });
 
+  it('乱序且第二个组件缺 poster 时仍分配剩余未占用视频 v0', async () => {
+    const downloader = {
+      downloadImage: vi.fn().mockResolvedValue({ success: true }),
+      downloadVideo: vi.fn().mockResolvedValue({ success: true })
+    };
+    const platform = makePlatform({ downloader });
+    platform.sendBatchProgress = vi.fn();
+
+    window.postMessage({
+      source: 'mh-inject',
+      type: 'mh:video-captured',
+      payload: {
+        tweetId: '5002',
+        videos: [
+          {
+            tweetId: '5002',
+            videoUrl: 'https://video.twimg.com/v0.mp4',
+            resolution: '640x360',
+            mediaIndex: 0,
+            poster: 'https://pbs.twimg.com/ext_tw_video_thumb/5002/pu/img/poster0.jpg'
+          },
+          {
+            tweetId: '5002',
+            videoUrl: 'https://video.twimg.com/v1.mp4',
+            resolution: '1280x720',
+            mediaIndex: 1,
+            poster: 'https://pbs.twimg.com/ext_tw_video_thumb/5002/pu/img/poster1.jpg'
+          }
+        ]
+      }
+    }, '*');
+
+    await vi.waitFor(() => {
+      expect(platform.getVideosFromCache('5002')).toHaveLength(2);
+    });
+
+    const article = document.createElement('article');
+    article.setAttribute('data-testid', 'tweet');
+    article.innerHTML = `
+      <div data-testid="User-Name"><span>@fallback</span></div>
+      <a role="link" href="/fallback/status/5002"><time datetime="2026-12-28T00:00:00.000Z">now</time></a>
+      <button data-testid="like">like</button>
+      <div data-testid="videoComponent"><video poster="https://pbs.twimg.com/ext_tw_video_thumb/5002/pu/img/poster1.jpg"></video></div>
+      <div data-testid="videoComponent"><video></video></div>
+    `;
+    document.body.appendChild(article);
+
+    await platform.handleAction({ target: article.querySelector('[data-testid="like"]') });
+
+    expect(downloader.downloadVideo).toHaveBeenCalledTimes(2);
+    expect(downloader.downloadVideo).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      url: 'https://video.twimg.com/v1.mp4',
+      metadata: expect.objectContaining({ resolution: '1280x720', tweetId: '5002' })
+    }));
+    expect(downloader.downloadVideo).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      url: 'https://video.twimg.com/v0.mp4',
+      metadata: expect.objectContaining({ resolution: '640x360', tweetId: '5002' })
+    }));
+
+    document.body.removeChild(article);
+  });
+
+  it('重复缓存同一 videoUrl 时空字段不会覆盖已有非空元数据', async () => {
+    const platform = makePlatform();
+
+    window.postMessage({
+      source: 'mh-inject',
+      type: 'mh:video-captured',
+      payload: {
+        tweetId: '5003',
+        videoUrl: 'https://video.twimg.com/keep.mp4',
+        resolution: '1920x1080',
+        mediaIndex: 0,
+        poster: 'https://pbs.twimg.com/ext_tw_video_thumb/5003/pu/img/keep.jpg'
+      }
+    }, '*');
+
+    await vi.waitFor(() => {
+      expect(platform.getVideosFromCache('5003')).toHaveLength(1);
+    });
+
+    window.postMessage({
+      source: 'mh-inject',
+      type: 'mh:video-captured',
+      payload: {
+        tweetId: '5003',
+        videoUrl: 'https://video.twimg.com/keep.mp4',
+        resolution: null,
+        mediaIndex: null,
+        poster: null
+      }
+    }, '*');
+
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const [cached] = platform.getVideosFromCache('5003');
+    expect(cached).toMatchObject({
+      videoUrl: 'https://video.twimg.com/keep.mp4',
+      resolution: '1920x1080',
+      mediaIndex: 0,
+      poster: 'https://pbs.twimg.com/ext_tw_video_thumb/5003/pu/img/keep.jpg'
+    });
+  });
+
   it('兜底 video 直连严格拒绝非 video.twimg.com 或 m3u8', async () => {
     const downloader = { downloadVideo: vi.fn().mockResolvedValue({ success: true }) };
     const platform = makePlatform({ downloader });

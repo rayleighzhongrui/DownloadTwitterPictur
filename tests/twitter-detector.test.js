@@ -106,6 +106,26 @@ describe('twitter-detector', () => {
       });
     });
 
+    it('显示昵称含 @ 时优先提取严格 handle，未命中时回退最后一个含 @ 的外层 span', () => {
+      const container = document.createElement('article');
+      container.innerHTML = `
+        <div data-testid="User-Name">
+          <span>Alice @ Tokyo</span>
+          <span>@alice_real</span>
+        </div>
+      `;
+      expect(extractTweetMetadata(container).authorId).toBe('@alice_real');
+
+      const fallbackContainer = document.createElement('article');
+      fallbackContainer.innerHTML = `
+        <div data-testid="User-Name">
+          <span>Alice @ Tokyo</span>
+          <span>Bob @ Osaka</span>
+        </div>
+      `;
+      expect(extractTweetMetadata(fallbackContainer).authorId).toBe('Bob @ Osaka');
+    });
+
     it('支持新版 x-web DOM（[id$="-author"] 与 a[id$="-time"] 相对链接）', () => {
       const container = document.createElement('article');
       container.innerHTML = `

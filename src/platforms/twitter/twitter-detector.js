@@ -104,12 +104,23 @@ export function findTweetContainer(eventTarget) {
 }
 
 function extractAuthorId(container) {
+  let startsWithAt = null;
+  let lastContainsAt = null;
   for (const span of container.querySelectorAll('[data-testid="User-Name"] span')) {
     if (isInsideQuotedTweet(span, container)) continue;
     const textContent = span.textContent.trim();
-    if (textContent.includes('@')) {
+    if (/^@[A-Za-z0-9_]+$/.test(textContent)) {
       return textContent;
     }
+    if (!startsWithAt && textContent.startsWith('@')) {
+      startsWithAt = textContent;
+    }
+    if (textContent.includes('@')) {
+      lastContainsAt = textContent;
+    }
+  }
+  if (startsWithAt || lastContainsAt) {
+    return startsWithAt || lastContainsAt;
   }
 
   for (const authorEl of container.querySelectorAll('[id$="-author"]')) {

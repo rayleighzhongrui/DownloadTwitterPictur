@@ -61,7 +61,14 @@ function cacheSingleVideo(rawItem, fallbackTweetId) {
 
   const existingIndex = videos.findIndex(item => item.videoUrl === normalized.videoUrl);
   if (existingIndex >= 0) {
-    videos[existingIndex] = { ...videos[existingIndex], ...normalized };
+    const existing = videos[existingIndex];
+    videos[existingIndex] = {
+      ...existing,
+      ...normalized,
+      resolution: normalized.resolution ?? existing.resolution ?? null,
+      mediaIndex: normalized.mediaIndex ?? existing.mediaIndex ?? null,
+      poster: normalized.poster ?? existing.poster ?? null
+    };
   } else {
     videos.push(normalized);
   }
@@ -160,11 +167,11 @@ function matchVideosToComponents(availableVideos, videoElements) {
     }
   }
 
-  // 第三轮：按数组位置匹配未占用视频（不重复复用已分配视频）
+  // 第三轮：按顺序分配首个未占用视频，避免乱序且缺 poster 时漏配空闲视频
   for (let i = 0; i < videoElements.length; i += 1) {
     if (assignments[i]) continue;
-    const candidate = availableVideos[i];
-    if (candidate && !usedUrls.has(candidate.videoUrl)) {
+    const candidate = availableVideos.find(v => !usedUrls.has(v.videoUrl));
+    if (candidate) {
       assignments[i] = candidate;
       usedUrls.add(candidate.videoUrl);
     }

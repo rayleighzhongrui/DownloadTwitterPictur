@@ -342,13 +342,24 @@
     return likeButton.closest('article[data-testid="tweet"]') || likeButton.closest("article") || likeButton.closest('[data-testid="cellInnerDiv"]');
   }
   function extractAuthorId(container) {
+    let startsWithAt = null;
+    let lastContainsAt = null;
     for (const span of container.querySelectorAll('[data-testid="User-Name"] span')) {
       if (isInsideQuotedTweet(span, container))
         continue;
       const textContent = span.textContent.trim();
-      if (textContent.includes("@")) {
+      if (/^@[A-Za-z0-9_]+$/.test(textContent)) {
         return textContent;
       }
+      if (!startsWithAt && textContent.startsWith("@")) {
+        startsWithAt = textContent;
+      }
+      if (textContent.includes("@")) {
+        lastContainsAt = textContent;
+      }
+    }
+    if (startsWithAt || lastContainsAt) {
+      return startsWithAt || lastContainsAt;
     }
     for (const authorEl of container.querySelectorAll('[id$="-author"]')) {
       if (isInsideQuotedTweet(authorEl, container))
@@ -764,7 +775,14 @@
     };
     const existingIndex = videos.findIndex((item) => item.videoUrl === normalized.videoUrl);
     if (existingIndex >= 0) {
-      videos[existingIndex] = { ...videos[existingIndex], ...normalized };
+      const existing = videos[existingIndex];
+      videos[existingIndex] = {
+        ...existing,
+        ...normalized,
+        resolution: normalized.resolution ?? existing.resolution ?? null,
+        mediaIndex: normalized.mediaIndex ?? existing.mediaIndex ?? null,
+        poster: normalized.poster ?? existing.poster ?? null
+      };
     } else {
       videos.push(normalized);
     }
@@ -856,8 +874,8 @@
     for (let i = 0; i < videoElements.length; i += 1) {
       if (assignments[i])
         continue;
-      const candidate = availableVideos[i];
-      if (candidate && !usedUrls.has(candidate.videoUrl)) {
+      const candidate = availableVideos.find((v) => !usedUrls.has(v.videoUrl));
+      if (candidate) {
         assignments[i] = candidate;
         usedUrls.add(candidate.videoUrl);
       }
