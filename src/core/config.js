@@ -1,11 +1,19 @@
 import { Storage } from '../utils/storage.js';
 
+export const TWITTER_ZIP_MODES = ['off', 'over4', 'multi'];
+export const DEFAULT_TWITTER_ZIP_MODE = 'over4';
+
+export function normalizeTwitterZipMode(value) {
+  return TWITTER_ZIP_MODES.includes(value) ? value : DEFAULT_TWITTER_ZIP_MODE;
+}
+
 const DEFAULTS = {
   twitterSwitchActive: true,
   pixivSwitchActive: true,
   notificationsEnabled: true,
   twitterFilenameFormat: ['account', 'tweetId'],
-  pixivFilenameFormat: ['authorName', 'illustId']
+  pixivFilenameFormat: ['authorName', 'illustId'],
+  twitterZipMode: DEFAULT_TWITTER_ZIP_MODE
 };
 
 export class ConfigManager {
@@ -34,6 +42,11 @@ export class ConfigManager {
     return typeof result.notificationsEnabled === 'undefined'
       ? DEFAULTS.notificationsEnabled
       : result.notificationsEnabled;
+  }
+
+  async getTwitterZipMode() {
+    const result = await Storage.getSync('twitterZipMode');
+    return normalizeTwitterZipMode(result.twitterZipMode);
   }
 
   async setSettings(settings) {

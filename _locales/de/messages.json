@@ -217,5 +217,81 @@
                 "content": "$2"
             }
         }
+    },
+    "twitterZipTitle": {
+        "message": "Twitter Mehrfachbilder-ZIP"
+    },
+    "twitterZipModeOff": {
+        "message": "Aus"
+    },
+    "twitterZipModeOver4": {
+        "message": "Ab 5 Bildern"
+    },
+    "twitterZipModeMulti": {
+        "message": "Ab 2 Bildern"
+    },
+    "twitterZipHint": {
+        "message": "Standard packt 5+ Bilder als ZIP; über 16 MB erfolgt automatisch Einzeldownload"
+    },
+    "notifZipTitle": {
+        "message": "ZIP wird erstellt"
+    },
+    "notifZipFetching": {
+        "message": "Lade $CURRENT$/$TOTAL$",
+        "placeholders": {
+            "current": {
+                "content": "$1"
+            },
+            "total": {
+                "content": "$2"
+            }
+        }
+    },
+    "notifZipPacking": {
+        "message": "Packe $TOTAL$ Bilder…",
+        "placeholders": {
+            "total": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipDoneTitle": {
+        "message": "ZIP-Download gestartet"
+    },
+    "notifZipDoneMessage": {
+        "message": "$COUNT$ Bilder als ZIP gepackt",
+        "placeholders": {
+            "count": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipPartialDoneMessage": {
+        "message": "$OK$ Bilder gepackt ($MISSING$ fehlen)",
+        "placeholders": {
+            "ok": {
+                "content": "$1"
+            },
+            "missing": {
+                "content": "$2"
+            }
+        }
+    },
+    "notifZipAllFailed": {
+        "message": "Alle Bilder fehlgeschlagen; keine ZIP erstellt"
+    },
+    "notifZipSinglePartialMessage": {
+        "message": "Nur 1 Bild geladen ($MISSING$ fehlgeschlagen)",
+        "placeholders": {
+            "missing": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipFallbackSizeTitle": {
+        "message": "Auf Einzeldownload umgestellt"
+    },
+    "notifZipFallbackSizeMessage": {
+        "message": "Gesamtgröße über 16 MB, automatisch auf Einzeldownloads zurückgefallen"
     }
 }

@@ -279,6 +279,54 @@
             outline-offset: 2px;
         }
 
+        /* 三态分段选择器（Twitter 多图 ZIP 打包） */
+        .segmented-control {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 4px;
+            padding: 4px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+        }
+
+        .segment-option {
+            padding: 7px 6px;
+            border: none;
+            border-radius: 7px;
+            background: transparent;
+            color: var(--muted);
+            font-size: 11.5px;
+            font-weight: 500;
+            font-family: inherit;
+            text-align: center;
+            cursor: pointer;
+            transition: background 0.15s ease, color 0.15s ease;
+        }
+
+        .segment-option:hover {
+            color: var(--text);
+            background: var(--surface-soft);
+        }
+
+        .segment-option.selected {
+            background: linear-gradient(135deg, var(--accent), var(--accent-strong));
+            color: #ffffff;
+            font-weight: 600;
+        }
+
+        .segment-option:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: 1px;
+        }
+
+        .setting-hint {
+            font-size: 10.5px;
+            color: var(--muted);
+            margin-top: 6px;
+            line-height: 1.4;
+        }
+
         /* 示例区域 */
         .example-container {
             background: var(--surface-soft);
@@ -485,6 +533,20 @@
                         </span>
                     </label>
                 </div>
+
+                <div class="section-label" data-i18n="twitterZipTitle">Twitter 多图 ZIP 打包</div>
+                <div class="segmented-control" id="twitterZipMode" role="radiogroup" aria-label="Twitter multi-image ZIP mode">
+                    <button type="button" class="segment-option" role="radio" aria-checked="false" data-value="off">
+                        <span data-i18n="twitterZipModeOff">关闭</span>
+                    </button>
+                    <button type="button" class="segment-option selected" role="radio" aria-checked="true" data-value="over4">
+                        <span data-i18n="twitterZipModeOver4">≥5 张打包</span>
+                    </button>
+                    <button type="button" class="segment-option" role="radio" aria-checked="false" data-value="multi">
+                        <span data-i18n="twitterZipModeMulti">≥2 张打包</span>
+                    </button>
+                </div>
+                <div class="setting-hint" data-i18n="twitterZipHint">默认仅超多图（≥5 张）自动打包为 ZIP，超过 16MB 时自动回退为逐张下载</div>
 
                 <div class="section-label" data-i18n="twitterFormatTitle">推特文件名格式</div>
                 <div class="format-grid" id="twitterFormat" role="group" aria-label="Twitter filename format">

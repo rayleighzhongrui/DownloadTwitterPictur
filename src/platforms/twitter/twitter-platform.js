@@ -4,18 +4,57 @@ import {
   extractTweetMetadata,
   extractTweetImages,
   extractTweetVideoComponents,
-  resolveTweetImageUrl
+  resolveTweetImageUrl,
+  normalizeMediaPath
 } from './twitter-detector.js';
 import { fetchVideosFromTwitterAPI } from './twitter-api.js';
+import { ConfigManager, DEFAULT_TWITTER_ZIP_MODE, normalizeTwitterZipMode } from '../../core/config.js';
+import { FilenameGenerator } from '../../core/filename-generator.js';
 import { mapLimit } from '../../utils/concurrency.js';
+import { resolveExtension } from '../../utils/file-type.js';
+import { createZipStore, sanitizeEntryName, bytesToBase64 } from '../../utils/zip-store.js';
 import { t } from '../../utils/i18n.js';
 
 const DOWNLOAD_CONCURRENCY = 3;
 const VIDEO_CACHE_TTL_MS = 3600000;
+const MAX_MEDIA_CACHE_ENTRIES = 1000;
+const MAX_DATA_URL_ZIP_BYTES = 16 * 1024 * 1024;
+const BLOB_REVOKE_FALLBACK_MS = 60000;
+const DEFAULT_TWITTER_FORMATS = ['account', 'tweetId'];
 
-// 模块级视频缓存：跨平台实例共享，按 tweetId 存储去重后的视频数组
+// 模块级媒体缓存：跨平台实例共享，按 tweetId 存储去重后的视频与图片数组
 const tweetVideoCache = new Map();
+const tweetPhotoCache = new Map();
+const pendingBlobUrls = new Map();
+const inFlightZipTweets = new Set();
+let blobChannelUnsupported = false;
 let registeredWindow = null;
+let runtimeListenerRegistered = false;
+
+export function resetTwitterPlatformState() {
+  tweetVideoCache.clear();
+  tweetPhotoCache.clear();
+  inFlightZipTweets.clear();
+  for (const timer of pendingBlobUrls.values()) {
+    clearTimeout(timer);
+  }
+  pendingBlobUrls.clear();
+  blobChannelUnsupported = false;
+}
+
+function isBlobChannelUnsupportedError(resultOrError) {
+  if (resultOrError?.blobUnsupported === true) return true;
+  const message = String(resultOrError?.error || resultOrError?.message || '');
+  if (!message) return false;
+  return /invalid[ _]url|invalid zip url|url protocol|url scheme|unsupported url|unsupported protocol|scheme.*not supported|blob.*(?:unsupported|invalid|not allowed|blocked|rejected)|cannot.*blob/i.test(message);
+}
+
+export function shouldZipTwitterImages(count, mode) {
+  const normalized = normalizeTwitterZipMode(mode);
+  if (normalized === 'off') return false;
+  if (normalized === 'multi') return count >= 2;
+  return count >= 5;
+}
 
 function normalizeResolution(resolution) {
   if (!resolution || resolution === 'unknown') return null;
@@ -35,6 +74,33 @@ function isAllowedVideoUrl(rawUrl) {
       && !url.pathname.toLowerCase().endsWith('.m3u8');
   } catch {
     return false;
+  }
+}
+
+function isAllowedPhotoUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  try {
+    const url = new URL(rawUrl);
+    return (url.protocol === 'https:' || url.protocol === 'http:')
+      && url.hostname === 'pbs.twimg.com'
+      && url.pathname.startsWith('/media/');
+  } catch {
+    return false;
+  }
+}
+
+function getMediaKey(rawUrl) {
+  try {
+    return normalizeMediaPath(rawUrl);
+  } catch {
+    return rawUrl;
+  }
+}
+
+function setBoundedCache(cache, key, value) {
+  cache.set(key, value);
+  if (cache.size > MAX_MEDIA_CACHE_ENTRIES) {
+    cache.delete(cache.keys().next().value);
   }
 }
 
@@ -73,11 +139,61 @@ function cacheSingleVideo(rawItem, fallbackTweetId) {
     videos.push(normalized);
   }
 
-  tweetVideoCache.set(tweetId, { videos, timestamp: now });
+  setBoundedCache(tweetVideoCache, tweetId, { videos, timestamp: now });
+}
+
+function cacheSinglePhoto(rawItem, fallbackTweetId) {
+  if (!rawItem || typeof rawItem !== 'object') return;
+  const tweetId = rawItem.tweetId ?? fallbackTweetId;
+  if (!isValidTweetId(tweetId) || !isAllowedPhotoUrl(rawItem.url)) return;
+
+  const now = Date.now();
+  const entry = tweetPhotoCache.get(tweetId);
+  const photos = entry && (now - entry.timestamp < VIDEO_CACHE_TTL_MS)
+    ? entry.photos.slice()
+    : [];
+
+  const normalized = {
+    tweetId,
+    type: 'photo',
+    url: rawItem.url,
+    mediaIndex: typeof rawItem.mediaIndex === 'number' ? rawItem.mediaIndex : null,
+    width: typeof rawItem.width === 'number' ? rawItem.width : null,
+    height: typeof rawItem.height === 'number' ? rawItem.height : null,
+    timestamp: now
+  };
+
+  const key = getMediaKey(normalized.url);
+  const existingIndex = photos.findIndex(item => getMediaKey(item.url) === key);
+  if (existingIndex >= 0) {
+    const existing = photos[existingIndex];
+    photos[existingIndex] = {
+      ...existing,
+      ...normalized,
+      mediaIndex: existing.mediaIndex ?? normalized.mediaIndex ?? null,
+      width: normalized.width ?? existing.width ?? null,
+      height: normalized.height ?? existing.height ?? null
+    };
+  } else {
+    photos.push(normalized);
+  }
+
+  photos.sort((a, b) => {
+    const ai = typeof a.mediaIndex === 'number' ? a.mediaIndex : Number.MAX_SAFE_INTEGER;
+    const bi = typeof b.mediaIndex === 'number' ? b.mediaIndex : Number.MAX_SAFE_INTEGER;
+    return ai - bi;
+  });
+
+  setBoundedCache(tweetPhotoCache, tweetId, { photos, timestamp: now });
 }
 
 function cacheVideoData(payload) {
   if (!payload || typeof payload !== 'object') return;
+  if (Array.isArray(payload.photos)) {
+    for (const photo of payload.photos) {
+      cacheSinglePhoto(photo, payload.tweetId);
+    }
+  }
   if (Array.isArray(payload.videos)) {
     for (const item of payload.videos) {
       cacheSingleVideo(item, payload.tweetId);
@@ -85,6 +201,42 @@ function cacheVideoData(payload) {
     return;
   }
   cacheSingleVideo(payload);
+}
+
+function trackBlobUrl(blobUrl) {
+  if (pendingBlobUrls.has(blobUrl)) return;
+  const timer = setTimeout(() => {
+    revokeTrackedBlobUrl(blobUrl);
+  }, BLOB_REVOKE_FALLBACK_MS);
+  if (typeof timer.unref === 'function') timer.unref();
+  pendingBlobUrls.set(blobUrl, timer);
+}
+
+function revokeTrackedBlobUrl(blobUrl) {
+  if (!blobUrl) return;
+  const timer = pendingBlobUrls.get(blobUrl);
+  if (timer) {
+    clearTimeout(timer);
+    pendingBlobUrls.delete(blobUrl);
+  }
+  if (typeof URL?.revokeObjectURL === 'function') {
+    try {
+      URL.revokeObjectURL(blobUrl);
+    } catch {
+      // Ignore revoke errors if URL is already invalid
+    }
+  }
+}
+
+function ensureRuntimeListener() {
+  if (runtimeListenerRegistered) return;
+  if (typeof chrome === 'undefined' || !chrome.runtime?.onMessage?.addListener) return;
+  runtimeListenerRegistered = true;
+  chrome.runtime.onMessage.addListener(message => {
+    if (message?.action === 'revokeBlobUrl' && message.url) {
+      revokeTrackedBlobUrl(message.url);
+    }
+  });
 }
 
 // inject.js 运行在 MAIN world：按需在实例化 TwitterPlatform 时注册一次，避免 Pixiv 页面挂载无用监听
@@ -107,6 +259,89 @@ function ensureMessageListener() {
       (Array.isArray(data.payload) ? data.payload : []).forEach(item => cacheVideoData(item));
     }
   });
+}
+
+function toOrigUrl(rawUrl) {
+  const origin = typeof window !== 'undefined' && window.location?.origin
+    ? window.location.origin
+    : 'https://x.com';
+  const imgUrl = new URL(rawUrl, origin);
+  if (imgUrl.protocol === 'http:') {
+    imgUrl.protocol = 'https:';
+  }
+  imgUrl.searchParams.set('name', 'orig');
+  return imgUrl.toString();
+}
+
+export function mergeTweetImages(l1Photos = [], l2DomImages = []) {
+  const sortedL1 = l1Photos.slice().sort((a, b) => {
+    const ai = typeof a.mediaIndex === 'number' ? a.mediaIndex : Number.MAX_SAFE_INTEGER;
+    const bi = typeof b.mediaIndex === 'number' ? b.mediaIndex : Number.MAX_SAFE_INTEGER;
+    return ai - bi;
+  });
+
+  const merged = [];
+  const seenKeys = new Set();
+
+  for (const photo of sortedL1) {
+    if (!photo?.url || !isAllowedPhotoUrl(photo.url)) continue;
+    const key = getMediaKey(photo.url);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    merged.push({
+      url: toOrigUrl(photo.url),
+      mediaIndex: typeof photo.mediaIndex === 'number' ? photo.mediaIndex : null,
+      source: 'l1'
+    });
+  }
+
+  for (const img of l2DomImages) {
+    const rawUrl = typeof img === 'string' ? img : resolveTweetImageUrl(img);
+    if (!rawUrl) continue;
+    const key = getMediaKey(rawUrl);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    merged.push({
+      url: toOrigUrl(rawUrl),
+      mediaIndex: null,
+      source: 'l2'
+    });
+  }
+
+  const hasL1Index = merged.some(item => item.mediaIndex !== null);
+  if (hasL1Index) {
+    let maxPageIndex = 0;
+    for (const item of merged) {
+      if (item.mediaIndex !== null) {
+        maxPageIndex = Math.max(maxPageIndex, item.mediaIndex + 1);
+      }
+    }
+    const indexed = merged.map(item => {
+      if (item.mediaIndex !== null) {
+        return { ...item, pageIndex: item.mediaIndex + 1 };
+      }
+      maxPageIndex += 1;
+      return { ...item, pageIndex: maxPageIndex };
+    });
+    const pageTotal = Math.max(indexed.length, maxPageIndex);
+    return indexed.map(item => ({ ...item, pageTotal }));
+  }
+
+  return merged.map((item, i) => ({
+    ...item,
+    pageIndex: i + 1,
+    pageTotal: merged.length
+  }));
+}
+
+function extensionFromMime(mime) {
+  if (!mime) return null;
+  const clean = mime.split(';')[0].trim().toLowerCase();
+  if (clean === 'image/jpeg' || clean === 'image/jpg') return 'jpg';
+  if (clean === 'image/png') return 'png';
+  if (clean === 'image/webp') return 'webp';
+  if (clean === 'image/gif') return 'gif';
+  return null;
 }
 
 function buildImageCandidateUrls(rawUrl) {
@@ -181,11 +416,14 @@ function matchVideosToComponents(availableVideos, videoElements) {
 }
 
 export class TwitterPlatform extends BasePlatform {
-  constructor({ downloader, retryManager }) {
+  constructor({ downloader, retryManager, configManager, filenameGenerator } = {}) {
     super({ name: 'twitter', downloader, retryManager });
+    this.configManager = configManager || new ConfigManager();
+    this.filenameGenerator = filenameGenerator || new FilenameGenerator();
     ensureMessageListener();
+    ensureRuntimeListener();
 
-    // 拉取 inject.js 在 content script 启动前捕获的视频快照，弥补初始化时序竞争
+    // 拉取 inject.js 在 content script 启动前捕获的视频/图片快照，弥补初始化时序竞争
     if (typeof window !== 'undefined' && typeof window.postMessage === 'function') {
       window.postMessage({ source: 'mh-content', type: 'mh:request-videos' }, window.location.origin);
     }
@@ -195,39 +433,313 @@ export class TwitterPlatform extends BasePlatform {
     return Boolean(findTweetContainer(event.target));
   }
 
+  sendRuntimeMessage(payload) {
+    try {
+      chrome?.runtime?.sendMessage?.(payload);
+    } catch {
+      // Extension context may be invalidated during navigation
+    }
+  }
+
+  async getZipModeSafe() {
+    try {
+      if (typeof this.configManager?.getTwitterZipMode === 'function') {
+        return normalizeTwitterZipMode(await this.configManager.getTwitterZipMode());
+      }
+    } catch {
+      // Fallback in tests without storage stub
+    }
+    return DEFAULT_TWITTER_ZIP_MODE;
+  }
+
+  async getTwitterFormatsSafe() {
+    try {
+      if (typeof this.configManager?.getFilenameFormats === 'function') {
+        const formats = await this.configManager.getFilenameFormats();
+        if (Array.isArray(formats?.twitterFilenameFormat)) {
+          return formats.twitterFilenameFormat;
+        }
+      }
+    } catch {
+      // Fallback in tests without storage stub
+    }
+    return [...DEFAULT_TWITTER_FORMATS];
+  }
+
+  getPhotosFromCache(tweetId) {
+    const cached = tweetPhotoCache.get(tweetId);
+    if (!cached) return [];
+    if (Date.now() - cached.timestamp < VIDEO_CACHE_TTL_MS) {
+      return cached.photos;
+    }
+    tweetPhotoCache.delete(tweetId);
+    return [];
+  }
+
+  async downloadImagesIndividually(resolvedImages, metadata) {
+    let completedImages = 0;
+    const total = resolvedImages.length;
+    await mapLimit(resolvedImages, DOWNLOAD_CONCURRENCY, async item => {
+      try {
+        await this.downloadImage(item.url, {
+          ...metadata,
+          pageIndex: item.pageIndex,
+          pageTotal: item.pageTotal
+        });
+      } catch (error) {
+        await this.handleError(error, { action: 'downloadImage', url: item.url });
+      } finally {
+        completedImages += 1;
+        this.sendBatchProgress(`twitter:${metadata.tweetId}`, completedImages, total);
+      }
+    });
+  }
+
+  async fetchImageBytesForZip(item, signal) {
+    const candidates = buildImageCandidateUrls(item.url);
+    let lastError = null;
+
+    for (let i = 0; i < candidates.length; i += 1) {
+      const targetUrl = candidates[i];
+      const response = await fetch(targetUrl, signal ? { signal } : undefined);
+      if (!response.ok) {
+        const error = new Error(`HTTP ${response.status}`);
+        error.status = response.status;
+        lastError = error;
+        if (response.status === 404 && i < candidates.length - 1) {
+          continue;
+        }
+        throw error;
+      }
+
+      const contentType = (response.headers?.get?.('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!contentType.startsWith('image/')) {
+        throw new Error(`Invalid content-type: ${contentType || 'unknown'}`);
+      }
+
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const ext = extensionFromMime(contentType) || resolveExtension(targetUrl, 'image');
+      return { bytes, ext, url: targetUrl };
+    }
+
+    throw lastError || new Error('Failed to fetch image');
+  }
+
+  async downloadImagesAsZip(resolvedImages, metadata, filenameFormats) {
+    const total = resolvedImages.length;
+    let completed = 0;
+    let accumulatedBytes = 0;
+    let abortedForSize = false;
+    const abortController = typeof AbortController === 'function' ? new AbortController() : null;
+
+    this.sendRuntimeMessage({ action: 'zipStatus', stage: 'progress', current: 0, total });
+
+    const fetched = await mapLimit(resolvedImages, DOWNLOAD_CONCURRENCY, async item => {
+      if (abortedForSize) return null;
+      try {
+        const result = await this.fetchImageBytesForZip(item, abortController?.signal);
+        accumulatedBytes += result.bytes.byteLength;
+        if (blobChannelUnsupported && accumulatedBytes > MAX_DATA_URL_ZIP_BYTES) {
+          abortedForSize = true;
+          abortController?.abort();
+          return null;
+        }
+
+        const rawName = this.filenameGenerator.generate({
+          platform: 'twitter',
+          formats: filenameFormats,
+          metadata: {
+            ...metadata,
+            pageIndex: item.pageIndex,
+            pageTotal: item.pageTotal
+          },
+          type: 'image',
+          extension: result.ext,
+          url: result.url
+        });
+
+        return {
+          name: sanitizeEntryName(rawName, `image_p${String(item.pageIndex).padStart(2, '0')}.${result.ext}`),
+          data: result.bytes,
+          item
+        };
+      } catch (error) {
+        if (abortedForSize || error?.name === 'AbortError') return null;
+        await this.handleError(error, { action: 'fetchImageForZip', url: item.url });
+        return null;
+      } finally {
+        completed += 1;
+        if (!abortedForSize) {
+          this.sendRuntimeMessage({ action: 'zipStatus', stage: 'progress', current: completed, total });
+        }
+      }
+    });
+
+    if (abortedForSize) {
+      this.sendRuntimeMessage({ action: 'zipStatus', stage: 'clear' });
+      this.sendRuntimeMessage({
+        action: 'notify',
+        level: 'warning',
+        title: t('notifZipFallbackSizeTitle', [], 'ZIP too large'),
+        message: t('notifZipFallbackSizeMessage', [], 'Total image size exceeds 16MB. Falling back to individual downloads.')
+      });
+      await this.downloadImagesIndividually(resolvedImages, metadata);
+      return;
+    }
+
+    const succeeded = fetched.filter(Boolean);
+    const missingCount = total - succeeded.length;
+
+    if (succeeded.length === 0) {
+      this.sendRuntimeMessage({ action: 'zipStatus', stage: 'clear' });
+      this.sendRuntimeMessage({
+        action: 'notify',
+        level: 'error',
+        title: t('notifFailedTitle', [], 'Download failed'),
+        message: t('notifZipAllFailed', [], 'All images failed to fetch; ZIP was not created.')
+      });
+      return;
+    }
+
+    // Only one image succeeded: save it directly instead of wrapping a single file in a ZIP
+    if (succeeded.length === 1) {
+      const only = succeeded[0];
+      this.sendRuntimeMessage({ action: 'zipStatus', stage: 'clear' });
+      let singleSucceeded = false;
+      try {
+        await this.downloadImage(only.item.url, {
+          ...metadata,
+          pageIndex: only.item.pageIndex,
+          pageTotal: only.item.pageTotal
+        });
+        singleSucceeded = true;
+      } catch (error) {
+        await this.handleError(error, { action: 'downloadImage', url: only.item.url });
+      }
+      if (!singleSucceeded) {
+        this.sendRuntimeMessage({
+          action: 'notify',
+          level: 'error',
+          title: t('notifFailedTitle', [], 'Download failed'),
+          message: t('notifZipAllFailed', [], 'All images failed to fetch; ZIP was not created.')
+        });
+      } else if (missingCount > 0) {
+        this.sendRuntimeMessage({
+          action: 'notify',
+          level: 'warning',
+          title: t('notifZipDoneTitle', [], 'ZIP download'),
+          message: t('notifZipSinglePartialMessage', [String(missingCount)], `Only 1 image downloaded (${missingCount} failed)`)
+        });
+      }
+      return;
+    }
+
+    this.sendRuntimeMessage({ action: 'zipStatus', stage: 'packing', current: total, total });
+    const zipBytes = createZipStore(succeeded);
+    const zipFilename = this.filenameGenerator.generate({
+      platform: 'twitter',
+      formats: filenameFormats,
+      metadata: { ...metadata, pageTotal: 1, pageIndex: 1 },
+      type: 'image',
+      extension: 'zip'
+    });
+
+    const baseZipMeta = {
+      ...metadata,
+      platform: 'twitter',
+      successCount: succeeded.length,
+      missingCount,
+      totalCount: total
+    };
+
+    // Channel A: page-origin Blob URL -> SW chrome.downloads (zero manifest change)
+    if (!blobChannelUnsupported && typeof Blob !== 'undefined' && typeof URL?.createObjectURL === 'function') {
+      const blob = new Blob([zipBytes], { type: 'application/zip' });
+      const blobUrl = URL.createObjectURL(blob);
+      trackBlobUrl(blobUrl);
+      let channelAResponse = null;
+      let channelAError = null;
+      try {
+        channelAResponse = await this.downloader.downloadZip({
+          url: blobUrl,
+          filename: zipFilename,
+          metadata: { ...baseZipMeta, allowFallback: true }
+        });
+        if (channelAResponse?.success) return;
+      } catch (error) {
+        channelAError = error;
+      }
+
+      revokeTrackedBlobUrl(blobUrl);
+      const failure = channelAError || channelAResponse;
+      if (!isBlobChannelUnsupportedError(failure)) {
+        this.sendRuntimeMessage({ action: 'zipStatus', stage: 'clear' });
+        if (channelAError) {
+          throw channelAError;
+        }
+        return;
+      }
+
+      console.debug('[TwitterPlatform] Channel A ZIP download unsupported, falling back:', failure?.error || failure?.message || 'unknown error');
+      blobChannelUnsupported = true;
+    }
+
+    // Channel B: chunked base64 data: URL (<= 16MB guard)
+    if (zipBytes.byteLength <= MAX_DATA_URL_ZIP_BYTES) {
+      const dataUrl = `data:application/zip;base64,${bytesToBase64(zipBytes)}`;
+      await this.downloader.downloadZip({
+        url: dataUrl,
+        filename: zipFilename,
+        metadata: { ...baseZipMeta, allowFallback: false }
+      });
+      return;
+    }
+
+    // > 16MB circuit breaker: fall back to individual URL downloads
+    this.sendRuntimeMessage({ action: 'zipStatus', stage: 'clear' });
+    this.sendRuntimeMessage({
+      action: 'notify',
+      level: 'warning',
+      title: t('notifZipFallbackSizeTitle', [], 'ZIP too large'),
+      message: t('notifZipFallbackSizeMessage', [], 'Total image size exceeds 16MB. Falling back to individual downloads.')
+    });
+    await this.downloadImagesIndividually(resolvedImages, metadata);
+  }
+
   async handleAction(event) {
     const tweetContainer = findTweetContainer(event.target);
     if (!tweetContainer) return false;
 
     const { authorId, tweetId, tweetTime } = extractTweetMetadata(tweetContainer);
-    const images = extractTweetImages(tweetContainer);
+    const metadata = { authorId, tweetId, tweetTime };
+    const domImages = extractTweetImages(tweetContainer);
+    const cachedPhotos = this.getPhotosFromCache(tweetId);
+    const resolvedImages = mergeTweetImages(cachedPhotos, domImages);
 
-    // 多图限流并发：单图失败不中断整批，进度按完成数上报
-    let completedImages = 0;
-    await mapLimit(images, DOWNLOAD_CONCURRENCY, async (img, i) => {
-      const rawUrl = resolveTweetImageUrl(img);
-      if (!rawUrl) {
-        completedImages += 1;
-        this.sendBatchProgress(`twitter:${tweetId}`, completedImages, images.length);
-        return;
+    if (resolvedImages.length > 0) {
+      const zipMode = await this.getZipModeSafe();
+      const useZip = shouldZipTwitterImages(resolvedImages.length, zipMode)
+        && typeof this.downloader?.downloadZip === 'function';
+
+      if (useZip) {
+        const zipLockKey = tweetId || tweetContainer || resolvedImages[0]?.url;
+        if (inFlightZipTweets.has(zipLockKey)) {
+          return true;
+        }
+        inFlightZipTweets.add(zipLockKey);
+        try {
+          const filenameFormats = await this.getTwitterFormatsSafe();
+          await this.downloadImagesAsZip(resolvedImages, metadata, filenameFormats);
+        } catch (error) {
+          this.sendRuntimeMessage({ action: 'zipStatus', stage: 'clear' });
+          await this.handleError(error, { action: 'downloadZip', url: `twitter:${tweetId}` });
+        } finally {
+          inFlightZipTweets.delete(zipLockKey);
+        }
+      } else {
+        await this.downloadImagesIndividually(resolvedImages, metadata);
       }
-      const imgUrl = new URL(rawUrl, window.location.origin);
-      imgUrl.searchParams.set('name', 'orig');
-      try {
-        await this.downloadImage(imgUrl.toString(), {
-          authorId,
-          tweetId,
-          tweetTime,
-          pageIndex: i + 1,
-          pageTotal: images.length
-        });
-      } catch (error) {
-        await this.handleError(error, { action: 'downloadImage', url: imgUrl.toString() });
-      } finally {
-        completedImages += 1;
-        this.sendBatchProgress(`twitter:${tweetId}`, completedImages, images.length);
-      }
-    });
+    }
 
     const videoComponents = extractTweetVideoComponents(tweetContainer);
     const videoElements = videoComponents.map(videoComponent => (

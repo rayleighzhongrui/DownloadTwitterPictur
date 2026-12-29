@@ -35,12 +35,12 @@ export class Notifier {
 
   // 进度通知使用固定 ID 复用同一条通知，避免批量下载时刷屏。
   // update 的目标不存在时（首次或通知被用户关闭）回退到 create。
-  static showProgress(current, total) {
+  static showProgress(current, total, { title, message } = {}) {
     const options = {
       type: 'progress',
       iconUrl: 'images/icon.png',
-      title: t('notifBatchTitle', [], '批量下载中'),
-      message: t('notifBatchProgress', [String(current), String(total)], `已完成 ${current}/${total}`),
+      title: title || t('notifBatchTitle', [], '批量下载中'),
+      message: message || t('notifBatchProgress', [String(current), String(total)], `已完成 ${current}/${total}`),
       progress: total > 0 ? Math.round((current / total) * 100) : 0
     };
     chrome.notifications.update(PROGRESS_ID, options, wasUpdated => {

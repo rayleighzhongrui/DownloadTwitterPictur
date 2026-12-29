@@ -217,5 +217,81 @@
                 "content": "$2"
             }
         }
+    },
+    "twitterZipTitle": {
+        "message": "Twitter 複数画像 ZIP"
+    },
+    "twitterZipModeOff": {
+        "message": "オフ"
+    },
+    "twitterZipModeOver4": {
+        "message": "5枚以上"
+    },
+    "twitterZipModeMulti": {
+        "message": "2枚以上"
+    },
+    "twitterZipHint": {
+        "message": "デフォルトは5枚以上をZIP化し、16MB超は自動で個別ダウンロードに戻します"
+    },
+    "notifZipTitle": {
+        "message": "ZIP を作成中"
+    },
+    "notifZipFetching": {
+        "message": "取得中 $CURRENT$/$TOTAL$",
+        "placeholders": {
+            "current": {
+                "content": "$1"
+            },
+            "total": {
+                "content": "$2"
+            }
+        }
+    },
+    "notifZipPacking": {
+        "message": "$TOTAL$ 枚の画像を ZIP 化中…",
+        "placeholders": {
+            "total": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipDoneTitle": {
+        "message": "ZIP ダウンロード開始"
+    },
+    "notifZipDoneMessage": {
+        "message": "$COUNT$ 枚の画像を ZIP 化しました",
+        "placeholders": {
+            "count": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipPartialDoneMessage": {
+        "message": "$OK$ 枚を ZIP 化（$MISSING$ 枚欠落）",
+        "placeholders": {
+            "ok": {
+                "content": "$1"
+            },
+            "missing": {
+                "content": "$2"
+            }
+        }
+    },
+    "notifZipAllFailed": {
+        "message": "全画像の取得に失敗したため ZIP は作成されませんでした"
+    },
+    "notifZipSinglePartialMessage": {
+        "message": "1枚のみダウンロード成功（$MISSING$ 枚失敗）",
+        "placeholders": {
+            "missing": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipFallbackSizeTitle": {
+        "message": "個別ダウンロードに切替"
+    },
+    "notifZipFallbackSizeMessage": {
+        "message": "合計サイズが 16MB を超えたため、自動的に個別ダウンロードへ切り替えました"
     }
 }

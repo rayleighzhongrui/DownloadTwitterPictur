@@ -217,5 +217,81 @@
                 "content": "$2"
             }
         }
+    },
+    "twitterZipTitle": {
+        "message": "Twitter 多图 ZIP 打包"
+    },
+    "twitterZipModeOff": {
+        "message": "关闭"
+    },
+    "twitterZipModeOver4": {
+        "message": "≥5 张打包"
+    },
+    "twitterZipModeMulti": {
+        "message": "≥2 张打包"
+    },
+    "twitterZipHint": {
+        "message": "默认仅超多图（≥5 张）打包为 ZIP，超过 16MB 自动回退为逐张下载"
+    },
+    "notifZipTitle": {
+        "message": "ZIP 打包中"
+    },
+    "notifZipFetching": {
+        "message": "正在抓取 $CURRENT$/$TOTAL$",
+        "placeholders": {
+            "current": {
+                "content": "$1"
+            },
+            "total": {
+                "content": "$2"
+            }
+        }
+    },
+    "notifZipPacking": {
+        "message": "正在打包 $TOTAL$ 张图片…",
+        "placeholders": {
+            "total": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipDoneTitle": {
+        "message": "ZIP 已开始下载"
+    },
+    "notifZipDoneMessage": {
+        "message": "已打包 $COUNT$ 张图片",
+        "placeholders": {
+            "count": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipPartialDoneMessage": {
+        "message": "已打包 $OK$ 张图片（缺失 $MISSING$ 张）",
+        "placeholders": {
+            "ok": {
+                "content": "$1"
+            },
+            "missing": {
+                "content": "$2"
+            }
+        }
+    },
+    "notifZipAllFailed": {
+        "message": "全部图片抓取失败，未生成空压缩包"
+    },
+    "notifZipSinglePartialMessage": {
+        "message": "仅 1 张图片下载成功（失败 $MISSING$ 张）",
+        "placeholders": {
+            "missing": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipFallbackSizeTitle": {
+        "message": "已回退为逐张下载"
+    },
+    "notifZipFallbackSizeMessage": {
+        "message": "图片总体积超过 16MB，已自动回退为逐张下载"
     }
 }

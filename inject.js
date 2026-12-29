@@ -6,21 +6,28 @@
 
     console.log('[MAIN World] 正在设置 GraphQL 拦截器...');
 
-    // tweetId -> 视频数据 的本地缓存。
-    // 作用：
-    // 1. CustomEvent.detail 无法从 MAIN world 传递到 ISOLATED world（扩展隔离环境），
-    //    必须改用 window.postMessage 通信
-    // 2. GraphQL 响应可能早于 content script 初始化完成，
-    //    content script 启动后会发送 mh:request-videos 拉取这份缓存补齐
-    const videoCache = new Map();
-    const MAX_VIDEO_CACHE = 1000;
+    // tweetId -> { videos, photos } 的本地缓存。
+    // 1. CustomEvent.detail 无法跨 MAIN/ISOLATED world，使用 window.postMessage 通信
+    // 2. content script 启动后会发送 mh:request-videos 拉取这份缓存补齐
+    const mediaCache = new Map();
+    const MAX_MEDIA_CACHE = 1000;
 
     function postToContentScript(type, payload) {
         window.postMessage({ source: 'mh-inject', type, payload }, window.location.origin);
     }
 
-    function mergeTweetVideos(tweetId, incomingVideos) {
-        const existing = videoCache.get(tweetId) || [];
+    function normalizePhotoKey(rawUrl) {
+        if (!rawUrl || typeof rawUrl !== 'string') return '';
+        try {
+            const parsed = new URL(rawUrl, window.location.origin);
+            const cleanPath = parsed.pathname.split(':')[0];
+            return cleanPath.replace(/\.(jpg|jpeg|png|webp|gif)$/i, '');
+        } catch {
+            return rawUrl;
+        }
+    }
+
+    function mergeTweetVideos(existing, incomingVideos) {
         const merged = existing.slice();
         for (const videoData of incomingVideos) {
             const idx = merged.findIndex(item => item.videoUrl === videoData.videoUrl);
@@ -30,23 +37,66 @@
                 merged.push(videoData);
             }
         }
-        videoCache.set(tweetId, merged);
-        if (videoCache.size > MAX_VIDEO_CACHE) {
-            // Map 按插入序遍历，淘汰最旧条目
-            videoCache.delete(videoCache.keys().next().value);
-        }
         return merged;
     }
 
-    function rememberAndEmitBatch(tweetId, tweetVideos) {
-        if (!tweetVideos.length) return;
-        const merged = mergeTweetVideos(tweetId, tweetVideos);
-        const primary = tweetVideos[0];
-        postToContentScript('mh:video-captured', {
-            ...primary,
-            videos: merged
+    function mergeTweetPhotos(existing, incomingPhotos) {
+        const merged = existing.slice();
+        for (const photoData of incomingPhotos) {
+            const key = normalizePhotoKey(photoData.url);
+            const idx = merged.findIndex(item => normalizePhotoKey(item.url) === key);
+            if (idx >= 0) {
+                const prev = merged[idx];
+                merged[idx] = {
+                    ...prev,
+                    ...photoData,
+                    mediaIndex: typeof prev.mediaIndex === 'number' ? prev.mediaIndex : photoData.mediaIndex,
+                    width: photoData.width ?? prev.width ?? null,
+                    height: photoData.height ?? prev.height ?? null
+                };
+            } else {
+                merged.push(photoData);
+            }
+        }
+        merged.sort((a, b) => {
+            const ai = typeof a.mediaIndex === 'number' ? a.mediaIndex : Number.MAX_SAFE_INTEGER;
+            const bi = typeof b.mediaIndex === 'number' ? b.mediaIndex : Number.MAX_SAFE_INTEGER;
+            return ai - bi;
         });
-        console.log('[MAIN World] 捕获到视频:', tweetId, merged.length);
+        return merged;
+    }
+
+    function rememberAndEmitBatch(tweetId, incoming) {
+        const incomingVideos = incoming?.videos || [];
+        const incomingPhotos = incoming?.photos || [];
+        if (!incomingVideos.length && !incomingPhotos.length) return;
+
+        const prev = mediaCache.get(tweetId) || { videos: [], photos: [] };
+        const mergedVideos = mergeTweetVideos(prev.videos, incomingVideos);
+        const mergedPhotos = mergeTweetPhotos(prev.photos, incomingPhotos);
+
+        mediaCache.set(tweetId, { videos: mergedVideos, photos: mergedPhotos });
+        if (mediaCache.size > MAX_MEDIA_CACHE) {
+            mediaCache.delete(mediaCache.keys().next().value);
+        }
+
+        if (mergedVideos.length > 0) {
+            const primary = incomingVideos[0] || mergedVideos[0];
+            postToContentScript('mh:video-captured', {
+                ...primary,
+                videos: mergedVideos,
+                photos: mergedPhotos
+            });
+            console.log('[MAIN World] 捕获到视频:', tweetId, mergedVideos.length);
+            return;
+        }
+
+        postToContentScript('mh:video-captured', {
+            tweetId,
+            videos: [],
+            photos: mergedPhotos
+        });
+        console.log('[MAIN World] 捕获到图片:', tweetId, mergedPhotos.length);
     }
 
     // 响应 content script 的快照拉取请求
@@ -55,8 +105,18 @@
         const data = event.data;
         if (!data || data.source !== 'mh-content' || data.type !== 'mh:request-videos') return;
         const snapshot = [];
-        for (const list of videoCache.values()) {
-            snapshot.push(...list);
+        for (const [tweetId, entry] of mediaCache.entries()) {
+            if (entry.videos.length > 0) {
+                entry.videos.forEach((video, index) => {
+                    if (index === 0 && entry.photos.length > 0) {
+                        snapshot.push({ ...video, photos: entry.photos });
+                    } else {
+                        snapshot.push(video);
+                    }
+                });
+            } else if (entry.photos.length > 0) {
+                snapshot.push({ tweetId, videos: [], photos: entry.photos });
+            }
         }
         postToContentScript('mh:video-snapshot', snapshot);
     });
@@ -77,25 +137,23 @@
         return null;
     }
 
-    // 从 GraphQL 响应中提取视频数据
-    // 采用递归遍历，兼容 TweetDetail / TweetResultByRestId / HomeTimeline / UserTweets 等任意端点的响应结构
-    function extractVideoDataFromResponse(response) {
+    // 从 GraphQL 响应中递归提取视频与图片数据，兼容各 Timeline / Detail 端点
+    function extractMediaDataFromResponse(response) {
         const grouped = new Map();
 
         try {
-            collectTweetVideos(response, grouped, 0);
+            collectTweetMedia(response, grouped, 0);
         } catch (e) {
-            console.error('[MAIN World] 提取视频数据失败:', e);
+            console.error('[MAIN World] 提取媒体数据失败:', e);
         }
 
         return grouped;
     }
 
-    // 递归遍历响应树，找出所有带视频/动图媒体的推文
-    function collectTweetVideos(node, grouped, depth) {
+    function collectTweetMedia(node, grouped, depth) {
         if (!node || typeof node !== 'object' || depth > 40) return;
         if (Array.isArray(node)) {
-            for (const item of node) collectTweetVideos(item, grouped, depth + 1);
+            for (const item of node) collectTweetMedia(item, grouped, depth + 1);
             return;
         }
 
@@ -105,14 +163,12 @@
             const tweetId = rawTweetId != null ? String(rawTweetId) : null;
             if (tweetId) {
                 const tweetVideos = findBestVideos(media, tweetId);
-                if (tweetVideos.length > 0) {
-                    const existing = grouped.get(tweetId) || [];
-                    for (const item of tweetVideos) {
-                        if (!existing.some(prev => prev.videoUrl === item.videoUrl)) {
-                            existing.push(item);
-                        }
-                    }
-                    grouped.set(tweetId, existing);
+                const tweetPhotos = findPhotos(media, tweetId);
+                if (tweetVideos.length > 0 || tweetPhotos.length > 0) {
+                    const existing = grouped.get(tweetId) || { videos: [], photos: [] };
+                    const videos = mergeTweetVideos(existing.videos, tweetVideos);
+                    const photos = mergeTweetPhotos(existing.photos, tweetPhotos);
+                    grouped.set(tweetId, { videos, photos });
                 }
             }
         }
@@ -120,9 +176,35 @@
         for (const key of Object.keys(node)) {
             const value = node[key];
             if (value && typeof value === 'object') {
-                collectTweetVideos(value, grouped, depth + 1);
+                collectTweetMedia(value, grouped, depth + 1);
             }
         }
+    }
+
+    function findPhotos(media, tweetId) {
+        if (!Array.isArray(media)) return [];
+
+        const results = [];
+        for (let i = 0; i < media.length; i += 1) {
+            const item = media[i];
+            if (!item || item.type !== 'photo') continue;
+            const rawUrl = item.media_url_https || item.media_url;
+            if (typeof rawUrl !== 'string' || !rawUrl) continue;
+
+            const width = typeof item.original_info?.width === 'number' ? item.original_info.width : null;
+            const height = typeof item.original_info?.height === 'number' ? item.original_info.height : null;
+            results.push({
+                tweetId,
+                type: 'photo',
+                mediaIndex: i,
+                url: rawUrl,
+                width,
+                height,
+                timestamp: Date.now()
+            });
+        }
+
+        return results;
     }
 
     // 从 media 数组中提取全部视频/动图的最佳 mp4 变体
@@ -186,9 +268,9 @@
     }
 
     function emitFromResponse(data) {
-        const grouped = extractVideoDataFromResponse(data);
-        for (const [tweetId, tweetVideos] of grouped.entries()) {
-            rememberAndEmitBatch(tweetId, tweetVideos);
+        const grouped = extractMediaDataFromResponse(data);
+        for (const [tweetId, tweetMedia] of grouped.entries()) {
+            rememberAndEmitBatch(tweetId, tweetMedia);
         }
     }
 

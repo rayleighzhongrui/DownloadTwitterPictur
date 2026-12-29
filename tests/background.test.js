@@ -27,6 +27,7 @@ beforeEach(() => {
       onChanged: { addListener: vi.fn() }
     },
     runtime: { onMessage: { addListener: vi.fn(listener => { onMessage = listener; }) } },
+    tabs: { sendMessage: vi.fn() },
     downloads: {
       download: vi.fn((options, callback) => callback(123)),
       onChanged: { addListener: vi.fn(listener => { onDownloadChanged = listener; }) },
@@ -41,10 +42,10 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-async function send(request) {
+async function send(request, sender = {}) {
   await import('../src/background.js');
   return new Promise(resolve => {
-    expect(onMessage(request, {}, resolve)).toBe(true);
+    expect(onMessage(request, sender, resolve)).toBe(true);
   });
 }
 
@@ -112,5 +113,133 @@ describe('background real-download contract', () => {
     onDownloadChanged({ id: 123, state: { current: 'interrupted' }, error: { current: 'FILE_NO_SPACE' } });
     await vi.waitFor(() => expect(local.errorLogs[0]?.action).toBe('downloadInterrupted'));
     expect(local.errorLogs[0]).toMatchObject({ url: original, platform: 'pixiv', error: 'FILE_NO_SPACE' });
+  });
+
+  it('downloads a blob ZIP, sanitizes traversal filename, and signals revokeBlobUrl on completion', async () => {
+    settings.notificationsEnabled = true;
+    const blobUrl = 'blob:https://x.com/zip-123';
+    const response = await send({
+      action: 'downloadZip',
+      url: blobUrl,
+      filename: '../evil/pack.zip',
+      platform: 'twitter',
+      successCount: 6,
+      missingCount: 0
+    }, { tab: { id: 42 } });
+
+    expect(response).toEqual({ success: true, downloadId: 123, filename: 'evil/pack.zip' });
+    expect(chrome.downloads.download).toHaveBeenCalledWith({
+      url: blobUrl,
+      filename: 'evil/pack.zip',
+      saveAs: false
+    }, expect.any(Function));
+
+    const { Notifier } = await import('../src/utils/notifier.js');
+    expect(Notifier.clearProgress).toHaveBeenCalled();
+    expect(Notifier.showSuccess).toHaveBeenCalledOnce();
+
+    onDownloadChanged({ id: 123, state: { current: 'complete' } });
+    expect(chrome.tabs.sendMessage).toHaveBeenCalledWith(
+      42,
+      { action: 'revokeBlobUrl', url: blobUrl },
+      expect.any(Function)
+    );
+  });
+
+  it('suppresses error logs/notifications when allowFallback is true on channel A failure', async () => {
+    settings.notificationsEnabled = true;
+    chrome.runtime.lastError = { message: 'Invalid URL' };
+    chrome.downloads.download.mockImplementation((options, callback) => callback(undefined));
+
+    const response = await send({
+      action: 'downloadZip',
+      url: 'blob:https://x.com/bad',
+      filename: 'batch.zip',
+      platform: 'twitter',
+      allowFallback: true
+    });
+    delete chrome.runtime.lastError;
+
+    expect(response).toEqual({ success: false, error: 'Invalid URL', blobUnsupported: true });
+    expect(local.errorLogs).toHaveLength(0);
+    const { Notifier } = await import('../src/utils/notifier.js');
+    expect(Notifier.showError).not.toHaveBeenCalled();
+  });
+
+  it('does not mark USER_CANCELED as blobUnsupported and still logs the error', async () => {
+    settings.notificationsEnabled = true;
+    chrome.runtime.lastError = { message: 'USER_CANCELED' };
+    chrome.downloads.download.mockImplementation((options, callback) => callback(undefined));
+
+    const response = await send({
+      action: 'downloadZip',
+      url: 'blob:https://x.com/cancel',
+      filename: 'batch.zip',
+      platform: 'twitter',
+      allowFallback: true
+    });
+    delete chrome.runtime.lastError;
+
+    expect(response).toEqual({ success: false, error: 'USER_CANCELED' });
+    expect(local.errorLogs).toHaveLength(1);
+    expect(local.errorLogs[0]).toMatchObject({ action: 'downloadZip', error: 'USER_CANCELED' });
+  });
+
+  it('supports data: URL ZIP with missingCount warning and avoids logging raw base64 on interrupt', async () => {
+    settings.notificationsEnabled = true;
+    const dataUrl = 'data:application/zip;base64,UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==';
+    const response = await send({
+      action: 'downloadZip',
+      url: dataUrl,
+      filename: 'artist_100.zip',
+      platform: 'twitter',
+      successCount: 4,
+      missingCount: 1
+    });
+
+    expect(response.success).toBe(true);
+    const { Notifier } = await import('../src/utils/notifier.js');
+    expect(Notifier.showWarning).toHaveBeenCalledOnce();
+
+    onDownloadChanged({ id: 123, state: { current: 'interrupted' }, error: { current: 'NETWORK_FAILED' } });
+    await vi.waitFor(() => expect(local.errorLogs[0]?.action).toBe('downloadInterrupted'));
+    expect(local.errorLogs[0].url).toBe('data-zip:artist_100.zip');
+  });
+
+  it('redacts raw data: URL when downloadMetaCache is empty after SW restart', async () => {
+    const rawBase64 = 'UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==SECRET_PAYLOAD';
+    chrome.downloads.search.mockImplementation((query, callback) => callback([
+      { filename: 'lost.zip', url: `data:application/zip;base64,${rawBase64}` }
+    ]));
+    await import('../src/background.js');
+
+    onDownloadChanged({ id: 999, state: { current: 'interrupted' }, error: { current: 'NETWORK_FAILED' } });
+    await vi.waitFor(() => expect(local.errorLogs[0]?.action).toBe('downloadInterrupted'));
+    expect(local.errorLogs[0].url).toBe('data-url:application/zip;base64');
+    expect(local.errorLogs[0].url).not.toContain('UEsFBg');
+    expect(local.errorLogs[0].url).not.toContain('SECRET_PAYLOAD');
+  });
+
+  it('rejects invalid ZIP URLs without calling chrome.downloads.download', async () => {
+    const response = await send({
+      action: 'downloadZip',
+      url: 'https://evil.example/a.zip',
+      filename: 'a.zip',
+      platform: 'twitter'
+    });
+    expect(response.success).toBe(false);
+    expect(chrome.downloads.download).not.toHaveBeenCalled();
+  });
+
+  it('updates zipStatus progress, packing, and clear notifications when enabled', async () => {
+    settings.notificationsEnabled = true;
+    await import('../src/background.js');
+    const { Notifier } = await import('../src/utils/notifier.js');
+    onMessage({ action: 'zipStatus', stage: 'progress', current: 3, total: 10 }, {}, vi.fn());
+    await vi.waitFor(() => expect(Notifier.showProgress).toHaveBeenCalledWith(3, 10, expect.any(Object)));
+    onMessage({ action: 'zipStatus', stage: 'packing', current: 10, total: 10 }, {}, vi.fn());
+    await vi.waitFor(() => expect(Notifier.showProgress).toHaveBeenCalledWith(10, 10, expect.any(Object)));
+    onMessage({ action: 'zipStatus', stage: 'clear' }, {}, vi.fn());
+    await vi.waitFor(() => expect(Notifier.clearProgress).toHaveBeenCalled());
   });
 });

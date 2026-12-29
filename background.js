@@ -16,12 +16,18 @@
   };
 
   // src/core/config.js
+  var TWITTER_ZIP_MODES = ["off", "over4", "multi"];
+  var DEFAULT_TWITTER_ZIP_MODE = "over4";
+  function normalizeTwitterZipMode(value) {
+    return TWITTER_ZIP_MODES.includes(value) ? value : DEFAULT_TWITTER_ZIP_MODE;
+  }
   var DEFAULTS = {
     twitterSwitchActive: true,
     pixivSwitchActive: true,
     notificationsEnabled: true,
     twitterFilenameFormat: ["account", "tweetId"],
-    pixivFilenameFormat: ["authorName", "illustId"]
+    pixivFilenameFormat: ["authorName", "illustId"],
+    twitterZipMode: DEFAULT_TWITTER_ZIP_MODE
   };
   var ConfigManager = class {
     async getSwitches() {
@@ -41,6 +47,10 @@
     async getNotificationSetting() {
       const result = await Storage.getSync("notificationsEnabled");
       return typeof result.notificationsEnabled === "undefined" ? DEFAULTS.notificationsEnabled : result.notificationsEnabled;
+    }
+    async getTwitterZipMode() {
+      const result = await Storage.getSync("twitterZipMode");
+      return normalizeTwitterZipMode(result.twitterZipMode);
     }
     async setSettings(settings) {
       await Storage.setSync(settings);
@@ -259,12 +269,12 @@
     }
     // 进度通知使用固定 ID 复用同一条通知，避免批量下载时刷屏。
     // update 的目标不存在时（首次或通知被用户关闭）回退到 create。
-    static showProgress(current, total) {
+    static showProgress(current, total, { title, message } = {}) {
       const options = {
         type: "progress",
         iconUrl: "images/icon.png",
-        title: t("notifBatchTitle", [], "\u6279\u91CF\u4E0B\u8F7D\u4E2D"),
-        message: t("notifBatchProgress", [String(current), String(total)], `\u5DF2\u5B8C\u6210 ${current}/${total}`),
+        title: title || t("notifBatchTitle", [], "\u6279\u91CF\u4E0B\u8F7D\u4E2D"),
+        message: message || t("notifBatchProgress", [String(current), String(total)], `\u5DF2\u5B8C\u6210 ${current}/${total}`),
         progress: total > 0 ? Math.round(current / total * 100) : 0
       };
       chrome.notifications.update(PROGRESS_ID, options, (wasUpdated) => {
@@ -465,6 +475,152 @@
       );
     }
   }
+  function isAllowedZipUrl(url) {
+    return typeof url === "string" && (url.startsWith("blob:") || url.startsWith("data:application/zip;base64,"));
+  }
+  function isBlobUrlUnsupportedMessage(message) {
+    return /invalid[ _]url|invalid zip url|url protocol|url scheme|unsupported url|unsupported protocol|scheme.*not supported|blob.*(?:unsupported|invalid|not allowed|blocked|rejected)|cannot.*blob/i.test(String(message || ""));
+  }
+  function redactLogUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl)
+      return "";
+    if (/^data:/i.test(rawUrl)) {
+      const commaIndex = rawUrl.indexOf(",");
+      const end = commaIndex >= 5 ? Math.min(commaIndex, 64) : 32;
+      return `data-url:${rawUrl.slice(5, end) || "unknown"}`;
+    }
+    return rawUrl;
+  }
+  function sanitizeZipFilename(rawName) {
+    if (!rawName || typeof rawName !== "string")
+      return "";
+    const segments = rawName.replace(/[\x00-\x1f]/g, "").replace(/\\/g, "/").replace(/^[A-Za-z]:/, "").split("/").map((seg) => seg.replace(/[:*?"<>|]/g, "_").replace(/^[.\s]+/, "").replace(/[\s.]+$/, "")).filter((seg) => seg && seg !== "." && seg !== "..");
+    if (segments.length === 0)
+      return "";
+    const joined = segments.join("/");
+    return joined.toLowerCase().endsWith(".zip") ? joined : `${joined}.zip`;
+  }
+  function notifyRevokeBlobUrl(meta) {
+    if (!meta?.blobUrl || typeof meta.tabId !== "number")
+      return;
+    if (typeof chrome.tabs?.sendMessage !== "function")
+      return;
+    try {
+      const maybePromise = chrome.tabs.sendMessage(
+        meta.tabId,
+        { action: "revokeBlobUrl", url: meta.blobUrl },
+        () => {
+          void chrome.runtime.lastError;
+        }
+      );
+      if (maybePromise && typeof maybePromise.catch === "function") {
+        maybePromise.catch(() => {
+        });
+      }
+    } catch {
+    }
+  }
+  async function downloadZipArchive(request, sender) {
+    await ensureHydrated();
+    const formats = configCache.formats;
+    const notificationsEnabled = configCache.notificationsEnabled;
+    const platform = request.platform || "twitter";
+    if (!isAllowedZipUrl(request.url)) {
+      const error = "Invalid ZIP URL";
+      if (!request.allowFallback) {
+        Notifier.clearProgress();
+        await ErrorLogger.log({ platform, action: "downloadZip", url: "", error, success: false });
+        if (notificationsEnabled) {
+          Notifier.showError(
+            t("notifFailedTitle", [], "Download failed"),
+            t("notifFailedMessage", [error], `Download failed: ${error}`)
+          );
+        }
+      }
+      return { success: false, error };
+    }
+    const formatList = platform === "pixiv" ? formats.pixivFilenameFormat : formats.twitterFilenameFormat;
+    const filename = sanitizeZipFilename(request.filename) || filenameGenerator.generate({
+      platform,
+      formats: formatList,
+      metadata: { ...request, pageTotal: 1, pageIndex: 1 },
+      type: "image",
+      extension: "zip"
+    });
+    const isBlob = request.url.startsWith("blob:");
+    const logUrl = `${isBlob ? "blob-zip" : "data-zip"}:${filename}`;
+    try {
+      const downloadId = await new Promise((resolve, reject) => {
+        chrome.downloads.download({ url: request.url, filename, saveAs: false }, (id) => {
+          if (chrome.runtime.lastError) {
+            return reject(new Error(chrome.runtime.lastError.message));
+          }
+          resolve(id);
+        });
+      });
+      downloadMetaCache.set(downloadId, {
+        platform,
+        url: logUrl,
+        filename,
+        tabId: sender?.tab?.id,
+        blobUrl: isBlob ? request.url : null,
+        isZip: true
+      });
+      Notifier.clearProgress();
+      if (notificationsEnabled && !request.silent) {
+        const missingCount = Number(request.missingCount) || 0;
+        const successCount = Number(request.successCount) || Number(request.totalCount) || 0;
+        if (missingCount > 0) {
+          Notifier.showWarning(
+            t("notifZipDoneTitle", [], "ZIP download started"),
+            t("notifZipPartialDoneMessage", [String(successCount), String(missingCount)], `${successCount} images packed (${missingCount} missing)`)
+          );
+        } else {
+          Notifier.showSuccess(
+            t("notifZipDoneTitle", [], "ZIP download started"),
+            t("notifZipDoneMessage", [String(successCount)], `${successCount} images packed`)
+          );
+        }
+      }
+      return { success: true, downloadId, filename };
+    } catch (error) {
+      const blobUnsupported = isBlob && isBlobUrlUnsupportedMessage(error?.message);
+      if (!request.allowFallback || !blobUnsupported) {
+        Notifier.clearProgress();
+        await ErrorLogger.log({ platform, action: "downloadZip", url: logUrl, error: error.message, success: false });
+        if (notificationsEnabled) {
+          Notifier.showError(
+            t("notifFailedTitle", [], "Download failed"),
+            t("notifFailedMessage", [error.message], `Download failed: ${error.message}`)
+          );
+        }
+      }
+      return {
+        success: false,
+        error: error.message,
+        ...blobUnsupported ? { blobUnsupported: true } : {}
+      };
+    }
+  }
+  function handleZipStatus({ stage, current, total }) {
+    if (stage === "clear") {
+      Notifier.clearProgress();
+      return;
+    }
+    const safeTotal = Number(total) || 0;
+    const safeCurrent = Number(current) || 0;
+    if (stage === "packing") {
+      Notifier.showProgress(safeTotal, safeTotal, {
+        title: t("notifZipTitle", [], "Packing ZIP"),
+        message: t("notifZipPacking", [String(safeTotal)], `Packing ${safeTotal} images\u2026`)
+      });
+      return;
+    }
+    Notifier.showProgress(safeCurrent, safeTotal, {
+      title: t("notifZipTitle", [], "Packing ZIP"),
+      message: t("notifZipFetching", [String(safeCurrent), String(safeTotal)], `Fetching ${safeCurrent}/${safeTotal}`)
+    });
+  }
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "sync")
       invalidate(changes);
@@ -478,6 +634,10 @@
       downloadWithRetry(request, "video").then(sendResponse);
       return true;
     }
+    if (request.action === "downloadZip") {
+      downloadZipArchive(request, sender).then(sendResponse);
+      return true;
+    }
     if (request.action === "notify") {
       ensureHydrated().then(() => {
         if (!configCache.notificationsEnabled)
@@ -488,6 +648,15 @@
           Notifier.showError(request.title, request.message);
         } else {
           Notifier.showSuccess(request.title, request.message);
+        }
+      });
+    }
+    if (request.action === "zipStatus") {
+      ensureHydrated().then(() => {
+        if (configCache.notificationsEnabled) {
+          handleZipStatus(request);
+        } else {
+          Notifier.clearProgress();
         }
       });
     }
@@ -506,22 +675,26 @@
     if (!delta.state)
       return;
     if (delta.state.current === "complete") {
+      const meta2 = downloadMetaCache.get(delta.id);
       downloadMetaCache.delete(delta.id);
+      notifyRevokeBlobUrl(meta2);
       return;
     }
     if (delta.state.current !== "interrupted")
       return;
     const meta = downloadMetaCache.get(delta.id) || {};
     downloadMetaCache.delete(delta.id);
+    notifyRevokeBlobUrl(meta);
     const error = delta.error && delta.error.current || "INTERRUPTED";
     chrome.downloads.search({ id: delta.id }, (items) => {
       const item = Array.isArray(items) ? items[0] : null;
       const filePath = item && item.filename || meta.filename || "";
       const file = filePath.split(/[\\/]/).pop() || "";
+      const rawUrl = meta.url || item && (item.finalUrl || item.url) || "";
       ErrorLogger.log({
         platform: meta.platform || "unknown",
         action: "downloadInterrupted",
-        url: meta.url || item && (item.finalUrl || item.url) || "",
+        url: redactLogUrl(rawUrl),
         error,
         success: false
       });

@@ -234,4 +234,163 @@ describe('inject.js GraphQL 拦截与双 schema 解析', () => {
     expect(env.posted[0].data.payload.tweetId).toBe('777001');
     expect(env.posted[0].data.payload.resolution).toBe('640x360');
   });
+
+  it('完整提取 media_entities2 的 10 张照片（保留 mediaIndex 与 original_info 尺寸）并兼容快照回放', async () => {
+    const env = createInjectSandbox('https://x.com');
+    const tenPhotos = Array.from({ length: 10 }, (_, i) => ({
+      type: 'photo',
+      media_url_https: `https://pbs.twimg.com/media/TenImg${i}.jpg`,
+      original_info: { width: 1200 + i, height: 1600 + i }
+    }));
+
+    env.setFetchPayload({
+      data: {
+        tweetResult: {
+          result: {
+            rest_id: '2137451717960831181',
+            media_entities2: tenPhotos
+          }
+        }
+      }
+    });
+
+    await env.window.fetch('https://x.com/i/api/graphql/qid/TweetDetail');
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    expect(env.posted).toHaveLength(1);
+    expect(env.posted[0].data.type).toBe('mh:video-captured');
+    expect(env.posted[0].data.payload.tweetId).toBe('2137451717960831181');
+    expect(env.posted[0].data.payload.videos).toEqual([]);
+    expect(env.posted[0].data.payload.photos).toHaveLength(10);
+    expect(env.posted[0].data.payload.photos[0]).toMatchObject({
+      type: 'photo',
+      mediaIndex: 0,
+      url: 'https://pbs.twimg.com/media/TenImg0.jpg',
+      width: 1200,
+      height: 1600
+    });
+    expect(env.posted[0].data.payload.photos[9]).toMatchObject({
+      type: 'photo',
+      mediaIndex: 9,
+      url: 'https://pbs.twimg.com/media/TenImg9.jpg',
+      width: 1209,
+      height: 1609
+    });
+
+    env.dispatchMessage({ source: 'mh-content', type: 'mh:request-videos' }, env.window);
+    expect(env.posted).toHaveLength(2);
+    expect(env.posted[1].data.type).toBe('mh:video-snapshot');
+    expect(env.posted[1].data.payload).toHaveLength(1);
+    expect(env.posted[1].data.payload[0].photos).toHaveLength(10);
+  });
+
+  it('旧版 legacy.extended_entities.media 图+视频混排保留照片原始 mediaIndex 且视频索引独立递增', async () => {
+    const env = createInjectSandbox('https://twitter.com');
+    env.setFetchPayload({
+      data: {
+        tweetResult: {
+          result: {
+            rest_id: '888001',
+            legacy: {
+              id_str: '888001',
+              extended_entities: {
+                media: [
+                  {
+                    type: 'photo',
+                    media_url_https: 'https://pbs.twimg.com/media/MixA.jpg',
+                    original_info: { width: 1000, height: 1000 }
+                  },
+                  {
+                    type: 'video',
+                    media_url_https: 'https://pbs.twimg.com/ext_tw_video_thumb/8/img/p.jpg',
+                    video_info: {
+                      variants: [
+                        { content_type: 'video/mp4', bitrate: 800000, url: 'https://video.twimg.com/ext_tw_video/8/vid/720x1280/m.mp4' }
+                      ]
+                    }
+                  },
+                  {
+                    type: 'photo',
+                    media_url_https: 'https://pbs.twimg.com/media/MixC.png',
+                    original_info: { width: 1400, height: 900 }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    });
+
+    await env.window.fetch('https://twitter.com/i/api/graphql/qid/TweetDetail');
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    expect(env.posted).toHaveLength(1);
+    const payload = env.posted[0].data.payload;
+    expect(payload.videoUrl).toBe('https://video.twimg.com/ext_tw_video/8/vid/720x1280/m.mp4');
+    expect(payload.videos).toHaveLength(1);
+    expect(payload.videos[0].mediaIndex).toBe(0);
+    expect(payload.photos).toHaveLength(2);
+    expect(payload.photos.map(p => ({ url: p.url, mediaIndex: p.mediaIndex, w: p.width, h: p.height }))).toEqual([
+      { url: 'https://pbs.twimg.com/media/MixA.jpg', mediaIndex: 0, w: 1000, h: 1000 },
+      { url: 'https://pbs.twimg.com/media/MixC.png', mediaIndex: 2, w: 1400, h: 900 }
+    ]);
+
+    env.dispatchMessage({ source: 'mh-content', type: 'mh:request-videos' }, env.window);
+    expect(env.posted[1].data.payload).toHaveLength(1);
+    expect(env.posted[1].data.payload[0].videoUrl).toBe('https://video.twimg.com/ext_tw_video/8/vid/720x1280/m.mp4');
+    expect(env.posted[1].data.payload[0].photos).toHaveLength(2);
+  });
+
+  it('引用推文的 media_entities2 photo 与主推文照片严格按各自 rest_id 隔离', async () => {
+    const env = createInjectSandbox('https://x.com');
+    env.setFetchPayload({
+      data: {
+        home: {
+          tweet: {
+            rest_id: '3001001',
+            media_entities2: [
+              {
+                type: 'photo',
+                media_url_https: 'https://pbs.twimg.com/media/OuterPhoto1.jpg',
+                original_info: { width: 1000, height: 1200 }
+              },
+              {
+                type: 'photo',
+                media_url_https: 'https://pbs.twimg.com/media/OuterPhoto2.jpg',
+                original_info: { width: 1000, height: 1200 }
+              }
+            ],
+            quoted_tweet_results: {
+              result: {
+                rest_id: '3001002',
+                media_entities2: [
+                  {
+                    type: 'photo',
+                    media_url_https: 'https://pbs.twimg.com/media/QuotedPhoto1.jpg',
+                    original_info: { width: 800, height: 600 }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    });
+
+    await env.window.fetch('https://x.com/i/api/graphql/qid/HomeTimeline');
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    expect(env.posted).toHaveLength(2);
+    const outer = env.posted.find(m => m.data.payload.tweetId === '3001001').data.payload;
+    const quoted = env.posted.find(m => m.data.payload.tweetId === '3001002').data.payload;
+
+    expect(outer.photos.map(p => p.url)).toEqual([
+      'https://pbs.twimg.com/media/OuterPhoto1.jpg',
+      'https://pbs.twimg.com/media/OuterPhoto2.jpg'
+    ]);
+    expect(quoted.photos.map(p => p.url)).toEqual([
+      'https://pbs.twimg.com/media/QuotedPhoto1.jpg'
+    ]);
+  });
 });

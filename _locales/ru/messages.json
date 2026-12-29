@@ -217,5 +217,81 @@
                 "content": "$2"
             }
         }
+    },
+    "twitterZipTitle": {
+        "message": "ZIP для нескольких фото Twitter"
+    },
+    "twitterZipModeOff": {
+        "message": "Выкл."
+    },
+    "twitterZipModeOver4": {
+        "message": "От 5 фото"
+    },
+    "twitterZipModeMulti": {
+        "message": "От 2 фото"
+    },
+    "twitterZipHint": {
+        "message": "По умолчанию 5+ фото упаковываются в ZIP; свыше 16 МБ — по отдельности"
+    },
+    "notifZipTitle": {
+        "message": "Создание ZIP"
+    },
+    "notifZipFetching": {
+        "message": "Загрузка $CURRENT$/$TOTAL$",
+        "placeholders": {
+            "current": {
+                "content": "$1"
+            },
+            "total": {
+                "content": "$2"
+            }
+        }
+    },
+    "notifZipPacking": {
+        "message": "Упаковка $TOTAL$ изображений…",
+        "placeholders": {
+            "total": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipDoneTitle": {
+        "message": "Скачивание ZIP начато"
+    },
+    "notifZipDoneMessage": {
+        "message": "Упаковано $COUNT$ изображений",
+        "placeholders": {
+            "count": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipPartialDoneMessage": {
+        "message": "Упаковано $OK$ изображений ($MISSING$ пропущено)",
+        "placeholders": {
+            "ok": {
+                "content": "$1"
+            },
+            "missing": {
+                "content": "$2"
+            }
+        }
+    },
+    "notifZipAllFailed": {
+        "message": "Не удалось загрузить изображения; ZIP не создан"
+    },
+    "notifZipSinglePartialMessage": {
+        "message": "Скачано только 1 изображение ($MISSING$ с ошибкой)",
+        "placeholders": {
+            "missing": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipFallbackSizeTitle": {
+        "message": "Переключено на отдельное скачивание"
+    },
+    "notifZipFallbackSizeMessage": {
+        "message": "Общий размер превышает 16 МБ, автоматически включено скачивание по одному"
     }
 }

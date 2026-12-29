@@ -217,5 +217,81 @@
                 "content": "$2"
             }
         }
+    },
+    "twitterZipTitle": {
+        "message": "Twitter ZIP pro více obrázků"
+    },
+    "twitterZipModeOff": {
+        "message": "Vypnuto"
+    },
+    "twitterZipModeOver4": {
+        "message": "5+ obrázků"
+    },
+    "twitterZipModeMulti": {
+        "message": "2+ obrázků"
+    },
+    "twitterZipHint": {
+        "message": "Výchozí režim balí 5+ obrázků do ZIP; nad 16 MB přepne na jednotlivé stahování"
+    },
+    "notifZipTitle": {
+        "message": "Vytváření ZIP"
+    },
+    "notifZipFetching": {
+        "message": "Stahování $CURRENT$/$TOTAL$",
+        "placeholders": {
+            "current": {
+                "content": "$1"
+            },
+            "total": {
+                "content": "$2"
+            }
+        }
+    },
+    "notifZipPacking": {
+        "message": "Balení $TOTAL$ obrázků…",
+        "placeholders": {
+            "total": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipDoneTitle": {
+        "message": "Stahování ZIP zahájeno"
+    },
+    "notifZipDoneMessage": {
+        "message": "Zabaleno $COUNT$ obrázků do ZIP",
+        "placeholders": {
+            "count": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipPartialDoneMessage": {
+        "message": "Zabaleno $OK$ obrázků ($MISSING$ chybí)",
+        "placeholders": {
+            "ok": {
+                "content": "$1"
+            },
+            "missing": {
+                "content": "$2"
+            }
+        }
+    },
+    "notifZipAllFailed": {
+        "message": "Všechny obrázky selhaly; ZIP nebyl vytvořen"
+    },
+    "notifZipSinglePartialMessage": {
+        "message": "Stažen jen 1 obrázek ($MISSING$ selhalo)",
+        "placeholders": {
+            "missing": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipFallbackSizeTitle": {
+        "message": "Přepnuto na jednotlivé stažení"
+    },
+    "notifZipFallbackSizeMessage": {
+        "message": "Celková velikost přesahuje 16 MB, automaticky přepnuto na jednotlivé stahování"
     }
 }

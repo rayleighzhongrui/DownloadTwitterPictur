@@ -218,5 +218,81 @@
                 "content": "$2"
             }
         }
+    },
+    "twitterZipTitle": {
+        "message": "Twitter Multi-Image ZIP"
+    },
+    "twitterZipModeOff": {
+        "message": "Off"
+    },
+    "twitterZipModeOver4": {
+        "message": "5+ images"
+    },
+    "twitterZipModeMulti": {
+        "message": "2+ images"
+    },
+    "twitterZipHint": {
+        "message": "Default packs 5+ images into one ZIP; falls back to individual downloads over 16MB"
+    },
+    "notifZipTitle": {
+        "message": "Packing ZIP"
+    },
+    "notifZipFetching": {
+        "message": "Fetching $CURRENT$/$TOTAL$",
+        "placeholders": {
+            "current": {
+                "content": "$1"
+            },
+            "total": {
+                "content": "$2"
+            }
+        }
+    },
+    "notifZipPacking": {
+        "message": "Packing $TOTAL$ images…",
+        "placeholders": {
+            "total": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipDoneTitle": {
+        "message": "ZIP download started"
+    },
+    "notifZipDoneMessage": {
+        "message": "$COUNT$ images packed into ZIP",
+        "placeholders": {
+            "count": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipPartialDoneMessage": {
+        "message": "$OK$ images packed ($MISSING$ missing)",
+        "placeholders": {
+            "ok": {
+                "content": "$1"
+            },
+            "missing": {
+                "content": "$2"
+            }
+        }
+    },
+    "notifZipAllFailed": {
+        "message": "All images failed to fetch; ZIP was not created"
+    },
+    "notifZipSinglePartialMessage": {
+        "message": "Only 1 image downloaded ($MISSING$ failed)",
+        "placeholders": {
+            "missing": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipFallbackSizeTitle": {
+        "message": "Switched to individual downloads"
+    },
+    "notifZipFallbackSizeMessage": {
+        "message": "Total image size exceeds 16MB, automatically falling back to individual downloads"
     }
 }

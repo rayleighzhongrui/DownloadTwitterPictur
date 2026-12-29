@@ -38,6 +38,10 @@ export class Downloader {
     return this.sendMessage('downloadVideo', { url, ...metadata });
   }
 
+  async downloadZip({ url, filename, metadata }) {
+    return this.sendMessage('downloadZip', { url, filename, ...metadata });
+  }
+
   sendMessage(action, payload) {
     return new Promise((resolve, reject) => {
       chrome.runtime.sendMessage({ action, ...payload }, response => {

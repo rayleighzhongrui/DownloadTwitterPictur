@@ -78,3 +78,27 @@
   - 真实 Chrome 1.4.2 扩展重载 E2E（含 `x.com` / 新版 `x-web` 灰度页与 `pixiv.net` 回归）：`NOT_RUN`（本阶段为隔离工作树代码实现与单测/构建验收，未触碰 7391 或用户主浏览器扩展）。
   - Chrome Web Store 上传 / 提审 / 远端推送 / 合并 `main`：`NOT_RUN`（按任务约束仅在 `fix/x-web-1.4.2` 提交）。
   - Win10 实机：`NOT_RUN`。
+
+## 1.5.0 范围与执行记录（`feat/v1.5.0-multi-image-zip` 分支）
+
+- 目标：落地 Twitter 超多图 GraphQL + DOM 三级识别（L1+L2+L3）、零依赖纯 JS ZIP（STORE 模式）打包下载（`src/utils/zip-store.js`）、路线 1 双轨通道（通道 A 页面源 `blob:` URL 优先 → 通道 B `data:application/zip;base64,...` ≤16MB 降级 + 16MB 熔断回退逐张下载）、Popup 三态开关（`off` / `over4` / `multi`，默认 `over4`）与 8 国语言 i18n。
+- 权限基线：`manifest.json` 仅升版 `1.4.2 -> 1.5.0`，`permissions`、`host_permissions`、`content_scripts` 零改动。
+- 自动化验证（`PASS`，实跑）：
+  - `npm run check`：退出码 `0`（`eslint src tests scripts` 0 error / 0 warning；Vitest **19 个测试文件 / 209 项用例全部通过**；构建产物 `content.js` 84.42 KB、`background.js` 24.85 KB、`popup.js` 13.97 KB）。
+  - `npx eslint inject.js`：退出码 `0`（零输出）。
+  - `npm run release`（含 `check` + 打包 + `scripts/verify-release.js`）：退出码 `0`；生成 `DownloadTwitterPicture-v1.5.0.zip`（`157,815` 字节 / `154.12 KB`，SHA-256 `f2e51ea186272581e0813b1fedacd7f0542ae405cf4030a707023be43d786438`）；校验三处版本一致（`1.5.0`）、包内字节与工作区一致、路径安全、JS 语法可解析，`unzip -t` 无错误；校验和写入 `DownloadTwitterPicture-v1.5.0.zip.sha256`（均由 `.gitignore` 忽略）。
+- 独立冷审（`PASS`）：
+  - 代码冷审结论：`PASS`，`P0 = 无`（按任务书既有结论记录，本轮升版提交未改业务代码）。
+- 真实浏览器 UAT（`PASS`，上游 `dive-coding-1798513999112-7e22590f` 实测于 Chrome `159.0.8154.113`，隔离页面 + 真实 SW/`downloads`/`storage`）：
+  - UAT-01 扩展加载与 SW 健康检查：`PASS`（扩展 ID `fddhbmkeleghdccgfeogcccbicneckbp`，SW 激活，Manifest 零警告，console/异常/日志为空；注：该轮 UAT 在升版前执行，当时 `manifest.json` 为 `1.4.2`）。
+  - UAT-02 Popup UI 视觉与三态即时持久化：`PASS`（`400×560` DPR 2，默认选中 `over4` / `5+ images`；`multi` → `off` → `over4` 点击后立即 reload 均持久化；Light/Dark 英文截图无换行、溢出或错位）。
+  - UAT-03 路线 1 真实落盘 PoC（通道 A & B）与文件名保留：`PASS`（隔离 `https://x.com` 页面点击点赞，通道 A `blob:https://x.com/...` → 真实 SW `chrome.downloads.download` 直接成功落盘 `3,655` 字节 ZIP，`unzip -t` 5 条目全部 OK、SHA-256 `3c0024652d7d71ad708ec2a4ff181e0989a2703a90d47f4521834cdc620f4517`；通道 B `data:application/zip;base64,...` 实测成功落盘 `3,365` 字节 ZIP，`unzip -t` OK 且与源 PNG 逐字节一致；去除 CDP `Browser.setDownloadBehavior` 副作用复测确认通道 A/B 均准确保留自定义 `.zip` 文件名）。
+- 主人手工真机实测（`PASS`）：
+  - 主人已亲自真机测试并确认通过（「我测试好了，可以了，合入然后提交商店吧。」）。
+- 仍为 `NOT_RUN` 的项：
+  - 本会话自动化 UAT 中真实 `x.com`/`pixiv.net` 线上账号 E2E：`NOT_RUN`（避免对真实账号点赞写入；已由主人手工真机测试确认）。
+  - 升版 `1.5.0` 后的真实 Chrome 重载复测：`NOT_RUN`（升版仅变更版本号与文档，未改动业务逻辑代码）。
+  - Popup `zh_CN` 语言截图核验：`NOT_RUN`（headless Chrome UI 语言为 `en-US`）。
+  - Win10 实机验证及通道 A 不支持时浏览器端自然降级：`NOT_RUN`（无 Win10 环境；Chrome 159 中通道 A 原生成功，降级分支由单测与通道 B 直测覆盖）。
+  - 合并 `main`、远端推送与 tag `v1.5.0`：`NOT_RUN`（按约束仅在 `feat/v1.5.0-multi-image-zip` 提交，待主控执行）。
+  - Chrome Web Store 上传 `DownloadTwitterPicture-v1.5.0.zip` 与提交审核：`NOT_RUN`（待合入后由主控执行）。

@@ -41,7 +41,8 @@ class ContentScript {
       if (!this.platforms.has('twitter')) {
         this.platforms.set('twitter', new TwitterPlatform({
           downloader: this.downloader,
-          retryManager: this.retryManager
+          retryManager: this.retryManager,
+          configManager: this.config
         }));
       }
     } else {

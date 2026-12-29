@@ -158,6 +158,167 @@ function handleDownloadProgress({ batchKey, current, total }) {
   }
 }
 
+function isAllowedZipUrl(url) {
+  return typeof url === 'string'
+    && (url.startsWith('blob:') || url.startsWith('data:application/zip;base64,'));
+}
+
+function isBlobUrlUnsupportedMessage(message) {
+  return /invalid[ _]url|invalid zip url|url protocol|url scheme|unsupported url|unsupported protocol|scheme.*not supported|blob.*(?:unsupported|invalid|not allowed|blocked|rejected)|cannot.*blob/i.test(String(message || ''));
+}
+
+function redactLogUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return '';
+  if (/^data:/i.test(rawUrl)) {
+    const commaIndex = rawUrl.indexOf(',');
+    const end = commaIndex >= 5 ? Math.min(commaIndex, 64) : 32;
+    return `data-url:${rawUrl.slice(5, end) || 'unknown'}`;
+  }
+  return rawUrl;
+}
+
+function sanitizeZipFilename(rawName) {
+  if (!rawName || typeof rawName !== 'string') return '';
+  const segments = rawName
+    .replace(/[\x00-\x1f]/g, '') // eslint-disable-line no-control-regex
+    .replace(/\\/g, '/')
+    .replace(/^[A-Za-z]:/, '')
+    .split('/')
+    .map(seg => seg.replace(/[:*?"<>|]/g, '_').replace(/^[.\s]+/, '').replace(/[\s.]+$/, ''))
+    .filter(seg => seg && seg !== '.' && seg !== '..');
+  if (segments.length === 0) return '';
+  const joined = segments.join('/');
+  return joined.toLowerCase().endsWith('.zip') ? joined : `${joined}.zip`;
+}
+
+function notifyRevokeBlobUrl(meta) {
+  if (!meta?.blobUrl || typeof meta.tabId !== 'number') return;
+  if (typeof chrome.tabs?.sendMessage !== 'function') return;
+  try {
+    const maybePromise = chrome.tabs.sendMessage(
+      meta.tabId,
+      { action: 'revokeBlobUrl', url: meta.blobUrl },
+      () => { void chrome.runtime.lastError; }
+    );
+    if (maybePromise && typeof maybePromise.catch === 'function') {
+      maybePromise.catch(() => {});
+    }
+  } catch {
+    // Tab may already be closed
+  }
+}
+
+async function downloadZipArchive(request, sender) {
+  await ensureHydrated();
+  const formats = configCache.formats;
+  const notificationsEnabled = configCache.notificationsEnabled;
+  const platform = request.platform || 'twitter';
+
+  if (!isAllowedZipUrl(request.url)) {
+    const error = 'Invalid ZIP URL';
+    if (!request.allowFallback) {
+      Notifier.clearProgress();
+      await ErrorLogger.log({ platform, action: 'downloadZip', url: '', error, success: false });
+      if (notificationsEnabled) {
+        Notifier.showError(
+          t('notifFailedTitle', [], 'Download failed'),
+          t('notifFailedMessage', [error], `Download failed: ${error}`)
+        );
+      }
+    }
+    return { success: false, error };
+  }
+
+  const formatList = platform === 'pixiv'
+    ? formats.pixivFilenameFormat
+    : formats.twitterFilenameFormat;
+  const filename = sanitizeZipFilename(request.filename) || filenameGenerator.generate({
+    platform,
+    formats: formatList,
+    metadata: { ...request, pageTotal: 1, pageIndex: 1 },
+    type: 'image',
+    extension: 'zip'
+  });
+
+  const isBlob = request.url.startsWith('blob:');
+  const logUrl = `${isBlob ? 'blob-zip' : 'data-zip'}:${filename}`;
+
+  try {
+    const downloadId = await new Promise((resolve, reject) => {
+      chrome.downloads.download({ url: request.url, filename, saveAs: false }, id => {
+        if (chrome.runtime.lastError) {
+          return reject(new Error(chrome.runtime.lastError.message));
+        }
+        resolve(id);
+      });
+    });
+
+    downloadMetaCache.set(downloadId, {
+      platform,
+      url: logUrl,
+      filename,
+      tabId: sender?.tab?.id,
+      blobUrl: isBlob ? request.url : null,
+      isZip: true
+    });
+
+    Notifier.clearProgress();
+    if (notificationsEnabled && !request.silent) {
+      const missingCount = Number(request.missingCount) || 0;
+      const successCount = Number(request.successCount) || Number(request.totalCount) || 0;
+      if (missingCount > 0) {
+        Notifier.showWarning(
+          t('notifZipDoneTitle', [], 'ZIP download started'),
+          t('notifZipPartialDoneMessage', [String(successCount), String(missingCount)], `${successCount} images packed (${missingCount} missing)`)
+        );
+      } else {
+        Notifier.showSuccess(
+          t('notifZipDoneTitle', [], 'ZIP download started'),
+          t('notifZipDoneMessage', [String(successCount)], `${successCount} images packed`)
+        );
+      }
+    }
+    return { success: true, downloadId, filename };
+  } catch (error) {
+    const blobUnsupported = isBlob && isBlobUrlUnsupportedMessage(error?.message);
+    if (!request.allowFallback || !blobUnsupported) {
+      Notifier.clearProgress();
+      await ErrorLogger.log({ platform, action: 'downloadZip', url: logUrl, error: error.message, success: false });
+      if (notificationsEnabled) {
+        Notifier.showError(
+          t('notifFailedTitle', [], 'Download failed'),
+          t('notifFailedMessage', [error.message], `Download failed: ${error.message}`)
+        );
+      }
+    }
+    return {
+      success: false,
+      error: error.message,
+      ...(blobUnsupported ? { blobUnsupported: true } : {})
+    };
+  }
+}
+
+function handleZipStatus({ stage, current, total }) {
+  if (stage === 'clear') {
+    Notifier.clearProgress();
+    return;
+  }
+  const safeTotal = Number(total) || 0;
+  const safeCurrent = Number(current) || 0;
+  if (stage === 'packing') {
+    Notifier.showProgress(safeTotal, safeTotal, {
+      title: t('notifZipTitle', [], 'Packing ZIP'),
+      message: t('notifZipPacking', [String(safeTotal)], `Packing ${safeTotal} images…`)
+    });
+    return;
+  }
+  Notifier.showProgress(safeCurrent, safeTotal, {
+    title: t('notifZipTitle', [], 'Packing ZIP'),
+    message: t('notifZipFetching', [String(safeCurrent), String(safeTotal)], `Fetching ${safeCurrent}/${safeTotal}`)
+  });
+}
+
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'sync') invalidate(changes);
 });
@@ -173,6 +334,11 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 
+  if (request.action === 'downloadZip') {
+    downloadZipArchive(request, sender).then(sendResponse);
+    return true;
+  }
+
   if (request.action === 'notify') {
     ensureHydrated().then(() => {
       if (!configCache.notificationsEnabled) return;
@@ -182,6 +348,16 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         Notifier.showError(request.title, request.message);
       } else {
         Notifier.showSuccess(request.title, request.message);
+      }
+    });
+  }
+
+  if (request.action === 'zipStatus') {
+    ensureHydrated().then(() => {
+      if (configCache.notificationsEnabled) {
+        handleZipStatus(request);
+      } else {
+        Notifier.clearProgress();
       }
     });
   }
@@ -204,13 +380,16 @@ chrome.downloads.onChanged.addListener(delta => {
   if (!delta.state) return;
 
   if (delta.state.current === 'complete') {
+    const meta = downloadMetaCache.get(delta.id);
     downloadMetaCache.delete(delta.id);
+    notifyRevokeBlobUrl(meta);
     return;
   }
   if (delta.state.current !== 'interrupted') return;
 
   const meta = downloadMetaCache.get(delta.id) || {};
   downloadMetaCache.delete(delta.id);
+  notifyRevokeBlobUrl(meta);
   const error = (delta.error && delta.error.current) || 'INTERRUPTED';
 
   chrome.downloads.search({ id: delta.id }, items => {
@@ -218,10 +397,11 @@ chrome.downloads.onChanged.addListener(delta => {
     const filePath = (item && item.filename) || meta.filename || '';
     const file = filePath.split(/[\\/]/).pop() || '';
 
+    const rawUrl = meta.url || (item && (item.finalUrl || item.url)) || '';
     ErrorLogger.log({
       platform: meta.platform || 'unknown',
       action: 'downloadInterrupted',
-      url: meta.url || (item && (item.finalUrl || item.url)) || '',
+      url: redactLogUrl(rawUrl),
       error,
       success: false
     });

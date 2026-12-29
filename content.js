@@ -16,12 +16,18 @@
   };
 
   // src/core/config.js
+  var TWITTER_ZIP_MODES = ["off", "over4", "multi"];
+  var DEFAULT_TWITTER_ZIP_MODE = "over4";
+  function normalizeTwitterZipMode(value) {
+    return TWITTER_ZIP_MODES.includes(value) ? value : DEFAULT_TWITTER_ZIP_MODE;
+  }
   var DEFAULTS = {
     twitterSwitchActive: true,
     pixivSwitchActive: true,
     notificationsEnabled: true,
     twitterFilenameFormat: ["account", "tweetId"],
-    pixivFilenameFormat: ["authorName", "illustId"]
+    pixivFilenameFormat: ["authorName", "illustId"],
+    twitterZipMode: DEFAULT_TWITTER_ZIP_MODE
   };
   var ConfigManager = class {
     async getSwitches() {
@@ -41,6 +47,10 @@
     async getNotificationSetting() {
       const result = await Storage.getSync("notificationsEnabled");
       return typeof result.notificationsEnabled === "undefined" ? DEFAULTS.notificationsEnabled : result.notificationsEnabled;
+    }
+    async getTwitterZipMode() {
+      const result = await Storage.getSync("twitterZipMode");
+      return normalizeTwitterZipMode(result.twitterZipMode);
     }
     async setSettings(settings) {
       await Storage.setSync(settings);
@@ -82,6 +92,9 @@
         return { success: true, deduplicated: true };
       }
       return this.sendMessage("downloadVideo", { url, ...metadata });
+    }
+    async downloadZip({ url, filename, metadata }) {
+      return this.sendMessage("downloadZip", { url, filename, ...metadata });
     }
     sendMessage(action, payload) {
       return new Promise((resolve, reject) => {
@@ -706,6 +719,127 @@
     }
   }
 
+  // src/utils/file-type.js
+  var KNOWN_IMAGE_EXTS = /* @__PURE__ */ new Set(["jpg", "jpeg", "png", "gif", "webp"]);
+  var KNOWN_VIDEO_EXTS = /* @__PURE__ */ new Set(["mp4", "webm", "mov"]);
+  function normalizeExtension(ext) {
+    if (!ext)
+      return null;
+    const clean = String(ext).toLowerCase().replace(/^\.+/, "").trim();
+    if (clean === "jpeg")
+      return "jpg";
+    if (KNOWN_IMAGE_EXTS.has(clean) || KNOWN_VIDEO_EXTS.has(clean)) {
+      return clean;
+    }
+    return null;
+  }
+  function resolveExtension(url, type = "image") {
+    const fallback = type === "video" ? "mp4" : "jpg";
+    if (!url || typeof url !== "string") {
+      return fallback;
+    }
+    try {
+      const parsed = new URL(url, "https://dummy.local");
+      const formatParam = parsed.searchParams.get("format");
+      const normalizedFromParam = normalizeExtension(formatParam);
+      if (normalizedFromParam) {
+        return normalizedFromParam;
+      }
+      const cleanPath = parsed.pathname.split(":")[0];
+      const lastSlash = cleanPath.lastIndexOf("/");
+      const filenamePart = lastSlash >= 0 ? cleanPath.slice(lastSlash + 1) : cleanPath;
+      const lastDot = filenamePart.lastIndexOf(".");
+      if (lastDot >= 0) {
+        const extCandidate = filenamePart.slice(lastDot + 1);
+        const normalizedFromPath = normalizeExtension(extCandidate);
+        if (normalizedFromPath) {
+          return normalizedFromPath;
+        }
+      }
+    } catch {
+    }
+    return fallback;
+  }
+
+  // src/core/filename-generator.js
+  var ILLEGAL = /[\\/:*?"<>|\x00-\x1f]/g;
+  var MAX_LENGTH = 200;
+  function sanitize(name) {
+    if (!name)
+      return "";
+    return String(name).replace(ILLEGAL, "_").replace(/[\s.]+$/, "").replace(/^[.\s]+/, "").slice(0, 80);
+  }
+  function sanitizeAll(parts) {
+    return parts.map(sanitize).filter(Boolean).join("_").replace(/_+/g, "_").replace(/^_+|_+$/g, "");
+  }
+  function trimLength(name) {
+    if (name.length <= MAX_LENGTH)
+      return name;
+    const dot = name.lastIndexOf(".");
+    if (dot > 0 && name.length - dot < 10) {
+      const ext = name.slice(dot);
+      return name.slice(0, MAX_LENGTH - ext.length) + ext;
+    }
+    return name.slice(0, MAX_LENGTH);
+  }
+  function pageSuffix(metadata) {
+    const total = Number(metadata?.pageTotal);
+    const index = Number(metadata?.pageIndex);
+    if (!total || total <= 1)
+      return "";
+    if (!index || index < 1)
+      return "";
+    return `_p${String(index).padStart(2, "0")}`;
+  }
+  var FilenameGenerator = class {
+    constructor({ clock } = {}) {
+      this.clock = clock || (() => /* @__PURE__ */ new Date());
+    }
+    generate({ platform, formats, metadata, type, extension, resolution, url }) {
+      const now = this.clock();
+      const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
+      const parts = [];
+      for (const format of formats || []) {
+        switch (format) {
+          case "account":
+          case "authorId":
+            parts.push(metadata?.authorId);
+            break;
+          case "authorName":
+            parts.push(metadata?.authorName);
+            break;
+          case "tweetId":
+            parts.push(metadata?.tweetId);
+            break;
+          case "tweetTime":
+            parts.push(metadata?.tweetTime);
+            break;
+          case "illustId":
+            parts.push(metadata?.illustId);
+            break;
+          case "downloadDate":
+            parts.push(dateStr);
+            break;
+          case "pageIndex":
+            break;
+          default:
+            break;
+        }
+      }
+      let base = sanitizeAll(parts);
+      if (!base) {
+        base = `${platform || "download"}_${dateStr}`;
+      }
+      const suffix = pageSuffix(metadata);
+      const finalExt = extension || resolveExtension(url || metadata?.url, type);
+      if (type === "video") {
+        const res = resolution ? `_${resolution}` : "";
+        return trimLength(`${base}${suffix}${res}.${finalExt || "mp4"}`);
+      }
+      return trimLength(`${base}${suffix}.${finalExt || "jpg"}`);
+    }
+  };
+
   // src/utils/concurrency.js
   async function mapLimit(items, limit, worker) {
     const results = new Array(items.length);
@@ -722,6 +856,206 @@
     return results;
   }
 
+  // src/utils/zip-store.js
+  var CRC32_TABLE = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) {
+      c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
+    }
+    CRC32_TABLE[i] = c >>> 0;
+  }
+  var UTF8_FLAG = 2048;
+  var STORE_METHOD = 0;
+  var ZIP_VERSION = 20;
+  var LOCAL_FILE_HEADER_SIG = 67324752;
+  var CENTRAL_DIR_HEADER_SIG = 33639248;
+  var EOCD_SIG = 101010256;
+  var MAX_ENTRY_NAME_BYTES = 255;
+  var MAX_UINT16 = 65535;
+  var MAX_UINT32 = 4294967295;
+  var textEncoder = new TextEncoder();
+  function crc32(bytes) {
+    let crc = 4294967295;
+    for (let i = 0; i < bytes.length; i += 1) {
+      crc = CRC32_TABLE[(crc ^ bytes[i]) & 255] ^ crc >>> 8;
+    }
+    return (crc ^ 4294967295) >>> 0;
+  }
+  function splitNameExt(name) {
+    const dot = name.lastIndexOf(".");
+    const hasExt = dot > 0;
+    return {
+      stem: hasExt ? name.slice(0, dot) : name,
+      ext: hasExt ? name.slice(dot) : ""
+    };
+  }
+  function truncateUtf8ByCodePoints(str, maxBytes) {
+    if (maxBytes <= 0 || !str)
+      return "";
+    let result = "";
+    let usedBytes = 0;
+    for (const ch of str) {
+      const codePoint = ch.codePointAt(0);
+      if (codePoint >= 55296 && codePoint <= 57343)
+        continue;
+      const chBytes = codePoint <= 127 ? 1 : codePoint <= 2047 ? 2 : codePoint <= 65535 ? 3 : 4;
+      if (usedBytes + chBytes > maxBytes)
+        break;
+      result += ch;
+      usedBytes += chBytes;
+    }
+    return result;
+  }
+  function fitEntryNameBytes(stem, suffixStr, ext, maxBytes = MAX_ENTRY_NAME_BYTES) {
+    const suffixBytes = textEncoder.encode(suffixStr).length;
+    const safeExt = textEncoder.encode(ext).length <= maxBytes - suffixBytes - 1 ? ext : "";
+    const reservedBytes = suffixBytes + textEncoder.encode(safeExt).length;
+    const trimmedStem = truncateUtf8ByCodePoints(stem, Math.max(0, maxBytes - reservedBytes));
+    return `${trimmedStem}${suffixStr}${safeExt}`;
+  }
+  function sanitizeEntryName(name, fallback = "file") {
+    if (!name || typeof name !== "string")
+      return fallback;
+    const cleaned = name.replace(/[\x00-\x1f]/g, "").replace(/\\/g, "/").replace(/^[A-Za-z]:/, "");
+    const segments = cleaned.split("/").filter((seg) => seg && seg !== "." && seg !== "..");
+    let base = segments.length > 0 ? segments[segments.length - 1] : "";
+    base = base.replace(/[\\/:*?"<>|]/g, "_").replace(/^[.\s]+/, "").replace(/[\s.]+$/, "").replace(/\.\.+/g, "_");
+    const { stem, ext } = splitNameExt(base || fallback);
+    return fitEntryNameBytes(stem, "", ext) || fallback;
+  }
+  function deduplicateName(name, usedLowerNames) {
+    const { stem, ext } = splitNameExt(name);
+    let candidate = fitEntryNameBytes(stem, "", ext);
+    let suffix = 1;
+    while (usedLowerNames.has(candidate.toLowerCase())) {
+      candidate = fitEntryNameBytes(stem, `_${suffix}`, ext);
+      suffix += 1;
+    }
+    usedLowerNames.add(candidate.toLowerCase());
+    return candidate;
+  }
+  function toUint8Array(data) {
+    if (data instanceof Uint8Array)
+      return data;
+    if (data instanceof ArrayBuffer)
+      return new Uint8Array(data);
+    if (ArrayBuffer.isView(data)) {
+      return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    }
+    throw new TypeError("ZIP entry data must be a Uint8Array, ArrayBuffer, or ArrayBufferView");
+  }
+  function toDosDateTime(dateInput) {
+    const date = dateInput instanceof Date && !Number.isNaN(dateInput.getTime()) ? dateInput : /* @__PURE__ */ new Date();
+    const year = Math.min(2107, Math.max(1980, date.getFullYear()));
+    const month = date.getMonth() + 1;
+    const day = date.getDate();
+    const hours = date.getHours();
+    const minutes = date.getMinutes();
+    const seconds = Math.floor(date.getSeconds() / 2);
+    return {
+      dosTime: (hours & 31) << 11 | (minutes & 63) << 5 | seconds & 31,
+      dosDate: (year - 1980 & 127) << 9 | (month & 15) << 5 | day & 31
+    };
+  }
+  function createZipStore(entries = [], { date } = {}) {
+    if (entries.length > MAX_UINT16) {
+      throw new RangeError(`ZIP32 supports at most ${MAX_UINT16} entries (got ${entries.length})`);
+    }
+    const usedNames = /* @__PURE__ */ new Set();
+    const records = [];
+    let localTotalSize = 0;
+    let centralTotalSize = 0;
+    const fallbackDate = date || /* @__PURE__ */ new Date();
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      const safeBase = sanitizeEntryName(entry?.name, `file_${i + 1}`);
+      const uniqueName = deduplicateName(safeBase, usedNames);
+      const nameBytes = textEncoder.encode(uniqueName);
+      if (nameBytes.length > MAX_UINT16) {
+        throw new RangeError(`ZIP32 entry name exceeds ${MAX_UINT16} bytes (got ${nameBytes.length})`);
+      }
+      const dataBytes = toUint8Array(entry.data);
+      const checksum = crc32(dataBytes);
+      const { dosTime, dosDate } = toDosDateTime(entry.date || fallbackDate);
+      records.push({
+        nameBytes,
+        dataBytes,
+        checksum,
+        dosTime,
+        dosDate,
+        localHeaderOffset: localTotalSize
+      });
+      localTotalSize += 30 + nameBytes.length + dataBytes.length;
+      centralTotalSize += 46 + nameBytes.length;
+    }
+    const totalSize = localTotalSize + centralTotalSize + 22;
+    if (totalSize > MAX_UINT32) {
+      throw new RangeError(`ZIP32 archive exceeds ${MAX_UINT32} bytes (got ${totalSize})`);
+    }
+    const output = new Uint8Array(totalSize);
+    const view = new DataView(output.buffer);
+    let offset = 0;
+    for (const rec of records) {
+      view.setUint32(offset, LOCAL_FILE_HEADER_SIG, true);
+      view.setUint16(offset + 4, ZIP_VERSION, true);
+      view.setUint16(offset + 6, UTF8_FLAG, true);
+      view.setUint16(offset + 8, STORE_METHOD, true);
+      view.setUint16(offset + 10, rec.dosTime, true);
+      view.setUint16(offset + 12, rec.dosDate, true);
+      view.setUint32(offset + 14, rec.checksum, true);
+      view.setUint32(offset + 18, rec.dataBytes.length, true);
+      view.setUint32(offset + 22, rec.dataBytes.length, true);
+      view.setUint16(offset + 26, rec.nameBytes.length, true);
+      view.setUint16(offset + 28, 0, true);
+      offset += 30;
+      output.set(rec.nameBytes, offset);
+      offset += rec.nameBytes.length;
+      output.set(rec.dataBytes, offset);
+      offset += rec.dataBytes.length;
+    }
+    const centralDirOffset = offset;
+    for (const rec of records) {
+      view.setUint32(offset, CENTRAL_DIR_HEADER_SIG, true);
+      view.setUint16(offset + 4, ZIP_VERSION, true);
+      view.setUint16(offset + 6, ZIP_VERSION, true);
+      view.setUint16(offset + 8, UTF8_FLAG, true);
+      view.setUint16(offset + 10, STORE_METHOD, true);
+      view.setUint16(offset + 12, rec.dosTime, true);
+      view.setUint16(offset + 14, rec.dosDate, true);
+      view.setUint32(offset + 16, rec.checksum, true);
+      view.setUint32(offset + 20, rec.dataBytes.length, true);
+      view.setUint32(offset + 24, rec.dataBytes.length, true);
+      view.setUint16(offset + 28, rec.nameBytes.length, true);
+      view.setUint16(offset + 30, 0, true);
+      view.setUint16(offset + 32, 0, true);
+      view.setUint16(offset + 34, 0, true);
+      view.setUint16(offset + 36, 0, true);
+      view.setUint32(offset + 38, 0, true);
+      view.setUint32(offset + 42, rec.localHeaderOffset, true);
+      offset += 46;
+      output.set(rec.nameBytes, offset);
+      offset += rec.nameBytes.length;
+    }
+    view.setUint32(offset, EOCD_SIG, true);
+    view.setUint16(offset + 4, 0, true);
+    view.setUint16(offset + 6, 0, true);
+    view.setUint16(offset + 8, records.length, true);
+    view.setUint16(offset + 10, records.length, true);
+    view.setUint32(offset + 12, centralTotalSize, true);
+    view.setUint32(offset + 16, centralDirOffset, true);
+    view.setUint16(offset + 20, 0, true);
+    return output;
+  }
+  function bytesToBase64(bytes) {
+    const parts = [];
+    const chunkSize = 32766;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      parts.push(btoa(String.fromCharCode(...bytes.subarray(i, i + chunkSize))));
+    }
+    return parts.join("");
+  }
+
   // src/utils/i18n.js
   function t(key, substitutions = [], fallback = "") {
     try {
@@ -736,8 +1070,33 @@
   // src/platforms/twitter/twitter-platform.js
   var DOWNLOAD_CONCURRENCY = 3;
   var VIDEO_CACHE_TTL_MS = 36e5;
+  var MAX_MEDIA_CACHE_ENTRIES = 1e3;
+  var MAX_DATA_URL_ZIP_BYTES = 16 * 1024 * 1024;
+  var BLOB_REVOKE_FALLBACK_MS = 6e4;
+  var DEFAULT_TWITTER_FORMATS = ["account", "tweetId"];
   var tweetVideoCache = /* @__PURE__ */ new Map();
+  var tweetPhotoCache = /* @__PURE__ */ new Map();
+  var pendingBlobUrls = /* @__PURE__ */ new Map();
+  var inFlightZipTweets = /* @__PURE__ */ new Set();
+  var blobChannelUnsupported = false;
   var registeredWindow = null;
+  var runtimeListenerRegistered = false;
+  function isBlobChannelUnsupportedError(resultOrError) {
+    if (resultOrError?.blobUnsupported === true)
+      return true;
+    const message = String(resultOrError?.error || resultOrError?.message || "");
+    if (!message)
+      return false;
+    return /invalid[ _]url|invalid zip url|url protocol|url scheme|unsupported url|unsupported protocol|scheme.*not supported|blob.*(?:unsupported|invalid|not allowed|blocked|rejected)|cannot.*blob/i.test(message);
+  }
+  function shouldZipTwitterImages(count, mode) {
+    const normalized = normalizeTwitterZipMode(mode);
+    if (normalized === "off")
+      return false;
+    if (normalized === "multi")
+      return count >= 2;
+    return count >= 5;
+  }
   function normalizeResolution(resolution) {
     if (!resolution || resolution === "unknown")
       return null;
@@ -754,6 +1113,29 @@
       return url.protocol === "https:" && url.hostname === "video.twimg.com" && !url.pathname.toLowerCase().endsWith(".m3u8");
     } catch {
       return false;
+    }
+  }
+  function isAllowedPhotoUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl)
+      return false;
+    try {
+      const url = new URL(rawUrl);
+      return (url.protocol === "https:" || url.protocol === "http:") && url.hostname === "pbs.twimg.com" && url.pathname.startsWith("/media/");
+    } catch {
+      return false;
+    }
+  }
+  function getMediaKey(rawUrl) {
+    try {
+      return normalizeMediaPath(rawUrl);
+    } catch {
+      return rawUrl;
+    }
+  }
+  function setBoundedCache(cache, key, value) {
+    cache.set(key, value);
+    if (cache.size > MAX_MEDIA_CACHE_ENTRIES) {
+      cache.delete(cache.keys().next().value);
     }
   }
   function cacheSingleVideo(rawItem, fallbackTweetId) {
@@ -786,11 +1168,55 @@
     } else {
       videos.push(normalized);
     }
-    tweetVideoCache.set(tweetId, { videos, timestamp: now });
+    setBoundedCache(tweetVideoCache, tweetId, { videos, timestamp: now });
+  }
+  function cacheSinglePhoto(rawItem, fallbackTweetId) {
+    if (!rawItem || typeof rawItem !== "object")
+      return;
+    const tweetId = rawItem.tweetId ?? fallbackTweetId;
+    if (!isValidTweetId(tweetId) || !isAllowedPhotoUrl(rawItem.url))
+      return;
+    const now = Date.now();
+    const entry = tweetPhotoCache.get(tweetId);
+    const photos = entry && now - entry.timestamp < VIDEO_CACHE_TTL_MS ? entry.photos.slice() : [];
+    const normalized = {
+      tweetId,
+      type: "photo",
+      url: rawItem.url,
+      mediaIndex: typeof rawItem.mediaIndex === "number" ? rawItem.mediaIndex : null,
+      width: typeof rawItem.width === "number" ? rawItem.width : null,
+      height: typeof rawItem.height === "number" ? rawItem.height : null,
+      timestamp: now
+    };
+    const key = getMediaKey(normalized.url);
+    const existingIndex = photos.findIndex((item) => getMediaKey(item.url) === key);
+    if (existingIndex >= 0) {
+      const existing = photos[existingIndex];
+      photos[existingIndex] = {
+        ...existing,
+        ...normalized,
+        mediaIndex: existing.mediaIndex ?? normalized.mediaIndex ?? null,
+        width: normalized.width ?? existing.width ?? null,
+        height: normalized.height ?? existing.height ?? null
+      };
+    } else {
+      photos.push(normalized);
+    }
+    photos.sort((a, b) => {
+      const ai = typeof a.mediaIndex === "number" ? a.mediaIndex : Number.MAX_SAFE_INTEGER;
+      const bi = typeof b.mediaIndex === "number" ? b.mediaIndex : Number.MAX_SAFE_INTEGER;
+      return ai - bi;
+    });
+    setBoundedCache(tweetPhotoCache, tweetId, { photos, timestamp: now });
   }
   function cacheVideoData(payload) {
     if (!payload || typeof payload !== "object")
       return;
+    if (Array.isArray(payload.photos)) {
+      for (const photo of payload.photos) {
+        cacheSinglePhoto(photo, payload.tweetId);
+      }
+    }
     if (Array.isArray(payload.videos)) {
       for (const item of payload.videos) {
         cacheSingleVideo(item, payload.tweetId);
@@ -798,6 +1224,43 @@
       return;
     }
     cacheSingleVideo(payload);
+  }
+  function trackBlobUrl(blobUrl) {
+    if (pendingBlobUrls.has(blobUrl))
+      return;
+    const timer = setTimeout(() => {
+      revokeTrackedBlobUrl(blobUrl);
+    }, BLOB_REVOKE_FALLBACK_MS);
+    if (typeof timer.unref === "function")
+      timer.unref();
+    pendingBlobUrls.set(blobUrl, timer);
+  }
+  function revokeTrackedBlobUrl(blobUrl) {
+    if (!blobUrl)
+      return;
+    const timer = pendingBlobUrls.get(blobUrl);
+    if (timer) {
+      clearTimeout(timer);
+      pendingBlobUrls.delete(blobUrl);
+    }
+    if (typeof URL?.revokeObjectURL === "function") {
+      try {
+        URL.revokeObjectURL(blobUrl);
+      } catch {
+      }
+    }
+  }
+  function ensureRuntimeListener() {
+    if (runtimeListenerRegistered)
+      return;
+    if (typeof chrome === "undefined" || !chrome.runtime?.onMessage?.addListener)
+      return;
+    runtimeListenerRegistered = true;
+    chrome.runtime.onMessage.addListener((message) => {
+      if (message?.action === "revokeBlobUrl" && message.url) {
+        revokeTrackedBlobUrl(message.url);
+      }
+    });
   }
   function ensureMessageListener() {
     if (typeof window === "undefined" || registeredWindow === window)
@@ -818,6 +1281,88 @@
         (Array.isArray(data.payload) ? data.payload : []).forEach((item) => cacheVideoData(item));
       }
     });
+  }
+  function toOrigUrl(rawUrl) {
+    const origin = typeof window !== "undefined" && window.location?.origin ? window.location.origin : "https://x.com";
+    const imgUrl = new URL(rawUrl, origin);
+    if (imgUrl.protocol === "http:") {
+      imgUrl.protocol = "https:";
+    }
+    imgUrl.searchParams.set("name", "orig");
+    return imgUrl.toString();
+  }
+  function mergeTweetImages(l1Photos = [], l2DomImages = []) {
+    const sortedL1 = l1Photos.slice().sort((a, b) => {
+      const ai = typeof a.mediaIndex === "number" ? a.mediaIndex : Number.MAX_SAFE_INTEGER;
+      const bi = typeof b.mediaIndex === "number" ? b.mediaIndex : Number.MAX_SAFE_INTEGER;
+      return ai - bi;
+    });
+    const merged = [];
+    const seenKeys = /* @__PURE__ */ new Set();
+    for (const photo of sortedL1) {
+      if (!photo?.url || !isAllowedPhotoUrl(photo.url))
+        continue;
+      const key = getMediaKey(photo.url);
+      if (seenKeys.has(key))
+        continue;
+      seenKeys.add(key);
+      merged.push({
+        url: toOrigUrl(photo.url),
+        mediaIndex: typeof photo.mediaIndex === "number" ? photo.mediaIndex : null,
+        source: "l1"
+      });
+    }
+    for (const img of l2DomImages) {
+      const rawUrl = typeof img === "string" ? img : resolveTweetImageUrl(img);
+      if (!rawUrl)
+        continue;
+      const key = getMediaKey(rawUrl);
+      if (seenKeys.has(key))
+        continue;
+      seenKeys.add(key);
+      merged.push({
+        url: toOrigUrl(rawUrl),
+        mediaIndex: null,
+        source: "l2"
+      });
+    }
+    const hasL1Index = merged.some((item) => item.mediaIndex !== null);
+    if (hasL1Index) {
+      let maxPageIndex = 0;
+      for (const item of merged) {
+        if (item.mediaIndex !== null) {
+          maxPageIndex = Math.max(maxPageIndex, item.mediaIndex + 1);
+        }
+      }
+      const indexed = merged.map((item) => {
+        if (item.mediaIndex !== null) {
+          return { ...item, pageIndex: item.mediaIndex + 1 };
+        }
+        maxPageIndex += 1;
+        return { ...item, pageIndex: maxPageIndex };
+      });
+      const pageTotal = Math.max(indexed.length, maxPageIndex);
+      return indexed.map((item) => ({ ...item, pageTotal }));
+    }
+    return merged.map((item, i) => ({
+      ...item,
+      pageIndex: i + 1,
+      pageTotal: merged.length
+    }));
+  }
+  function extensionFromMime(mime) {
+    if (!mime)
+      return null;
+    const clean = mime.split(";")[0].trim().toLowerCase();
+    if (clean === "image/jpeg" || clean === "image/jpg")
+      return "jpg";
+    if (clean === "image/png")
+      return "png";
+    if (clean === "image/webp")
+      return "webp";
+    if (clean === "image/gif")
+      return "gif";
+    return null;
   }
   function buildImageCandidateUrls(rawUrl) {
     try {
@@ -883,9 +1428,12 @@
     return assignments;
   }
   var TwitterPlatform = class extends BasePlatform {
-    constructor({ downloader, retryManager }) {
+    constructor({ downloader, retryManager, configManager, filenameGenerator } = {}) {
       super({ name: "twitter", downloader, retryManager });
+      this.configManager = configManager || new ConfigManager();
+      this.filenameGenerator = filenameGenerator || new FilenameGenerator();
       ensureMessageListener();
+      ensureRuntimeListener();
       if (typeof window !== "undefined" && typeof window.postMessage === "function") {
         window.postMessage({ source: "mh-content", type: "mh:request-videos" }, window.location.origin);
       }
@@ -893,37 +1441,281 @@
     detectAction(event) {
       return Boolean(findTweetContainer(event.target));
     }
+    sendRuntimeMessage(payload) {
+      try {
+        chrome?.runtime?.sendMessage?.(payload);
+      } catch {
+      }
+    }
+    async getZipModeSafe() {
+      try {
+        if (typeof this.configManager?.getTwitterZipMode === "function") {
+          return normalizeTwitterZipMode(await this.configManager.getTwitterZipMode());
+        }
+      } catch {
+      }
+      return DEFAULT_TWITTER_ZIP_MODE;
+    }
+    async getTwitterFormatsSafe() {
+      try {
+        if (typeof this.configManager?.getFilenameFormats === "function") {
+          const formats = await this.configManager.getFilenameFormats();
+          if (Array.isArray(formats?.twitterFilenameFormat)) {
+            return formats.twitterFilenameFormat;
+          }
+        }
+      } catch {
+      }
+      return [...DEFAULT_TWITTER_FORMATS];
+    }
+    getPhotosFromCache(tweetId) {
+      const cached = tweetPhotoCache.get(tweetId);
+      if (!cached)
+        return [];
+      if (Date.now() - cached.timestamp < VIDEO_CACHE_TTL_MS) {
+        return cached.photos;
+      }
+      tweetPhotoCache.delete(tweetId);
+      return [];
+    }
+    async downloadImagesIndividually(resolvedImages, metadata) {
+      let completedImages = 0;
+      const total = resolvedImages.length;
+      await mapLimit(resolvedImages, DOWNLOAD_CONCURRENCY, async (item) => {
+        try {
+          await this.downloadImage(item.url, {
+            ...metadata,
+            pageIndex: item.pageIndex,
+            pageTotal: item.pageTotal
+          });
+        } catch (error) {
+          await this.handleError(error, { action: "downloadImage", url: item.url });
+        } finally {
+          completedImages += 1;
+          this.sendBatchProgress(`twitter:${metadata.tweetId}`, completedImages, total);
+        }
+      });
+    }
+    async fetchImageBytesForZip(item, signal) {
+      const candidates = buildImageCandidateUrls(item.url);
+      let lastError = null;
+      for (let i = 0; i < candidates.length; i += 1) {
+        const targetUrl = candidates[i];
+        const response = await fetch(targetUrl, signal ? { signal } : void 0);
+        if (!response.ok) {
+          const error = new Error(`HTTP ${response.status}`);
+          error.status = response.status;
+          lastError = error;
+          if (response.status === 404 && i < candidates.length - 1) {
+            continue;
+          }
+          throw error;
+        }
+        const contentType = (response.headers?.get?.("content-type") || "").split(";")[0].trim().toLowerCase();
+        if (!contentType.startsWith("image/")) {
+          throw new Error(`Invalid content-type: ${contentType || "unknown"}`);
+        }
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const ext = extensionFromMime(contentType) || resolveExtension(targetUrl, "image");
+        return { bytes, ext, url: targetUrl };
+      }
+      throw lastError || new Error("Failed to fetch image");
+    }
+    async downloadImagesAsZip(resolvedImages, metadata, filenameFormats) {
+      const total = resolvedImages.length;
+      let completed = 0;
+      let accumulatedBytes = 0;
+      let abortedForSize = false;
+      const abortController = typeof AbortController === "function" ? new AbortController() : null;
+      this.sendRuntimeMessage({ action: "zipStatus", stage: "progress", current: 0, total });
+      const fetched = await mapLimit(resolvedImages, DOWNLOAD_CONCURRENCY, async (item) => {
+        if (abortedForSize)
+          return null;
+        try {
+          const result = await this.fetchImageBytesForZip(item, abortController?.signal);
+          accumulatedBytes += result.bytes.byteLength;
+          if (blobChannelUnsupported && accumulatedBytes > MAX_DATA_URL_ZIP_BYTES) {
+            abortedForSize = true;
+            abortController?.abort();
+            return null;
+          }
+          const rawName = this.filenameGenerator.generate({
+            platform: "twitter",
+            formats: filenameFormats,
+            metadata: {
+              ...metadata,
+              pageIndex: item.pageIndex,
+              pageTotal: item.pageTotal
+            },
+            type: "image",
+            extension: result.ext,
+            url: result.url
+          });
+          return {
+            name: sanitizeEntryName(rawName, `image_p${String(item.pageIndex).padStart(2, "0")}.${result.ext}`),
+            data: result.bytes,
+            item
+          };
+        } catch (error) {
+          if (abortedForSize || error?.name === "AbortError")
+            return null;
+          await this.handleError(error, { action: "fetchImageForZip", url: item.url });
+          return null;
+        } finally {
+          completed += 1;
+          if (!abortedForSize) {
+            this.sendRuntimeMessage({ action: "zipStatus", stage: "progress", current: completed, total });
+          }
+        }
+      });
+      if (abortedForSize) {
+        this.sendRuntimeMessage({ action: "zipStatus", stage: "clear" });
+        this.sendRuntimeMessage({
+          action: "notify",
+          level: "warning",
+          title: t("notifZipFallbackSizeTitle", [], "ZIP too large"),
+          message: t("notifZipFallbackSizeMessage", [], "Total image size exceeds 16MB. Falling back to individual downloads.")
+        });
+        await this.downloadImagesIndividually(resolvedImages, metadata);
+        return;
+      }
+      const succeeded = fetched.filter(Boolean);
+      const missingCount = total - succeeded.length;
+      if (succeeded.length === 0) {
+        this.sendRuntimeMessage({ action: "zipStatus", stage: "clear" });
+        this.sendRuntimeMessage({
+          action: "notify",
+          level: "error",
+          title: t("notifFailedTitle", [], "Download failed"),
+          message: t("notifZipAllFailed", [], "All images failed to fetch; ZIP was not created.")
+        });
+        return;
+      }
+      if (succeeded.length === 1) {
+        const only = succeeded[0];
+        this.sendRuntimeMessage({ action: "zipStatus", stage: "clear" });
+        let singleSucceeded = false;
+        try {
+          await this.downloadImage(only.item.url, {
+            ...metadata,
+            pageIndex: only.item.pageIndex,
+            pageTotal: only.item.pageTotal
+          });
+          singleSucceeded = true;
+        } catch (error) {
+          await this.handleError(error, { action: "downloadImage", url: only.item.url });
+        }
+        if (!singleSucceeded) {
+          this.sendRuntimeMessage({
+            action: "notify",
+            level: "error",
+            title: t("notifFailedTitle", [], "Download failed"),
+            message: t("notifZipAllFailed", [], "All images failed to fetch; ZIP was not created.")
+          });
+        } else if (missingCount > 0) {
+          this.sendRuntimeMessage({
+            action: "notify",
+            level: "warning",
+            title: t("notifZipDoneTitle", [], "ZIP download"),
+            message: t("notifZipSinglePartialMessage", [String(missingCount)], `Only 1 image downloaded (${missingCount} failed)`)
+          });
+        }
+        return;
+      }
+      this.sendRuntimeMessage({ action: "zipStatus", stage: "packing", current: total, total });
+      const zipBytes = createZipStore(succeeded);
+      const zipFilename = this.filenameGenerator.generate({
+        platform: "twitter",
+        formats: filenameFormats,
+        metadata: { ...metadata, pageTotal: 1, pageIndex: 1 },
+        type: "image",
+        extension: "zip"
+      });
+      const baseZipMeta = {
+        ...metadata,
+        platform: "twitter",
+        successCount: succeeded.length,
+        missingCount,
+        totalCount: total
+      };
+      if (!blobChannelUnsupported && typeof Blob !== "undefined" && typeof URL?.createObjectURL === "function") {
+        const blob = new Blob([zipBytes], { type: "application/zip" });
+        const blobUrl = URL.createObjectURL(blob);
+        trackBlobUrl(blobUrl);
+        let channelAResponse = null;
+        let channelAError = null;
+        try {
+          channelAResponse = await this.downloader.downloadZip({
+            url: blobUrl,
+            filename: zipFilename,
+            metadata: { ...baseZipMeta, allowFallback: true }
+          });
+          if (channelAResponse?.success)
+            return;
+        } catch (error) {
+          channelAError = error;
+        }
+        revokeTrackedBlobUrl(blobUrl);
+        const failure = channelAError || channelAResponse;
+        if (!isBlobChannelUnsupportedError(failure)) {
+          this.sendRuntimeMessage({ action: "zipStatus", stage: "clear" });
+          if (channelAError) {
+            throw channelAError;
+          }
+          return;
+        }
+        console.debug("[TwitterPlatform] Channel A ZIP download unsupported, falling back:", failure?.error || failure?.message || "unknown error");
+        blobChannelUnsupported = true;
+      }
+      if (zipBytes.byteLength <= MAX_DATA_URL_ZIP_BYTES) {
+        const dataUrl = `data:application/zip;base64,${bytesToBase64(zipBytes)}`;
+        await this.downloader.downloadZip({
+          url: dataUrl,
+          filename: zipFilename,
+          metadata: { ...baseZipMeta, allowFallback: false }
+        });
+        return;
+      }
+      this.sendRuntimeMessage({ action: "zipStatus", stage: "clear" });
+      this.sendRuntimeMessage({
+        action: "notify",
+        level: "warning",
+        title: t("notifZipFallbackSizeTitle", [], "ZIP too large"),
+        message: t("notifZipFallbackSizeMessage", [], "Total image size exceeds 16MB. Falling back to individual downloads.")
+      });
+      await this.downloadImagesIndividually(resolvedImages, metadata);
+    }
     async handleAction(event) {
       const tweetContainer = findTweetContainer(event.target);
       if (!tweetContainer)
         return false;
       const { authorId, tweetId, tweetTime } = extractTweetMetadata(tweetContainer);
-      const images = extractTweetImages(tweetContainer);
-      let completedImages = 0;
-      await mapLimit(images, DOWNLOAD_CONCURRENCY, async (img, i) => {
-        const rawUrl = resolveTweetImageUrl(img);
-        if (!rawUrl) {
-          completedImages += 1;
-          this.sendBatchProgress(`twitter:${tweetId}`, completedImages, images.length);
-          return;
+      const metadata = { authorId, tweetId, tweetTime };
+      const domImages = extractTweetImages(tweetContainer);
+      const cachedPhotos = this.getPhotosFromCache(tweetId);
+      const resolvedImages = mergeTweetImages(cachedPhotos, domImages);
+      if (resolvedImages.length > 0) {
+        const zipMode = await this.getZipModeSafe();
+        const useZip = shouldZipTwitterImages(resolvedImages.length, zipMode) && typeof this.downloader?.downloadZip === "function";
+        if (useZip) {
+          const zipLockKey = tweetId || tweetContainer || resolvedImages[0]?.url;
+          if (inFlightZipTweets.has(zipLockKey)) {
+            return true;
+          }
+          inFlightZipTweets.add(zipLockKey);
+          try {
+            const filenameFormats = await this.getTwitterFormatsSafe();
+            await this.downloadImagesAsZip(resolvedImages, metadata, filenameFormats);
+          } catch (error) {
+            this.sendRuntimeMessage({ action: "zipStatus", stage: "clear" });
+            await this.handleError(error, { action: "downloadZip", url: `twitter:${tweetId}` });
+          } finally {
+            inFlightZipTweets.delete(zipLockKey);
+          }
+        } else {
+          await this.downloadImagesIndividually(resolvedImages, metadata);
         }
-        const imgUrl = new URL(rawUrl, window.location.origin);
-        imgUrl.searchParams.set("name", "orig");
-        try {
-          await this.downloadImage(imgUrl.toString(), {
-            authorId,
-            tweetId,
-            tweetTime,
-            pageIndex: i + 1,
-            pageTotal: images.length
-          });
-        } catch (error) {
-          await this.handleError(error, { action: "downloadImage", url: imgUrl.toString() });
-        } finally {
-          completedImages += 1;
-          this.sendBatchProgress(`twitter:${tweetId}`, completedImages, images.length);
-        }
-      });
+      }
       const videoComponents = extractTweetVideoComponents(tweetContainer);
       const videoElements = videoComponents.map((videoComponent) => videoComponent.tagName === "VIDEO" ? videoComponent : videoComponent.querySelector("video"));
       const activeVideos = videoElements.filter(Boolean);
@@ -1490,7 +2282,8 @@
         if (!this.platforms.has("twitter")) {
           this.platforms.set("twitter", new TwitterPlatform({
             downloader: this.downloader,
-            retryManager: this.retryManager
+            retryManager: this.retryManager,
+            configManager: this.config
           }));
         }
       } else {

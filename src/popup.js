@@ -1,5 +1,6 @@
 import { Storage } from './utils/storage.js';
 import { t } from './utils/i18n.js';
+import { DEFAULT_TWITTER_ZIP_MODE, normalizeTwitterZipMode } from './core/config.js';
 
 const DEFAULT_TWITTER_FORMATS = ['account', 'tweetId'];
 const DEFAULT_PIXIV_FORMATS = ['authorName', 'illustId'];
@@ -82,6 +83,15 @@ function queueSave(entries) {
   }
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flushSaves, 200);
+}
+
+function saveImmediately(entries) {
+  for (const [key, value] of Object.entries(entries)) {
+    pendingSaves.set(key, value);
+  }
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  return flushSaves();
 }
 
 async function flushSaves() {
@@ -176,6 +186,29 @@ function bindSwitch(id, storageKey) {
   const input = document.getElementById(id);
   if (!input) return;
   input.addEventListener('change', () => queueSave({ [storageKey]: input.checked }));
+}
+
+function renderTwitterZipMode(mode) {
+  const container = document.getElementById('twitterZipMode');
+  if (!container) return;
+  const active = normalizeTwitterZipMode(mode);
+  container.querySelectorAll('.segment-option').forEach(option => {
+    const isSelected = option.getAttribute('data-value') === active;
+    option.classList.toggle('selected', isSelected);
+    option.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+  });
+}
+
+function bindTwitterZipMode() {
+  const container = document.getElementById('twitterZipMode');
+  if (!container) return;
+  container.addEventListener('click', event => {
+    const option = event.target.closest('.segment-option');
+    if (!option) return;
+    const mode = normalizeTwitterZipMode(option.getAttribute('data-value'));
+    renderTwitterZipMode(mode);
+    saveImmediately({ twitterZipMode: mode });
+  });
 }
 
 /* ---------- 标签页 ---------- */
@@ -301,12 +334,15 @@ function bindReset() {
       if (input) input.checked = value;
     }
 
+    renderTwitterZipMode(DEFAULT_TWITTER_ZIP_MODE);
+
     queueSave({
       twitterFilenameFormat: [...DEFAULT_TWITTER_FORMATS],
       pixivFilenameFormat: [...DEFAULT_PIXIV_FORMATS],
       twitterSwitchActive: true,
       pixivSwitchActive: true,
-      notificationsEnabled: true
+      notificationsEnabled: true,
+      twitterZipMode: DEFAULT_TWITTER_ZIP_MODE
     });
   });
 }
@@ -326,7 +362,8 @@ async function init() {
     'pixivFilenameFormat',
     'twitterSwitchActive',
     'pixivSwitchActive',
-    'notificationsEnabled'
+    'notificationsEnabled',
+    'twitterZipMode'
   ]);
 
   state.orders.twitterFormat = Array.isArray(result.twitterFilenameFormat) && result.twitterFilenameFormat.length > 0
@@ -340,6 +377,7 @@ async function init() {
   renderFormatSelection('pixivFormat');
   updateExamples('twitterFormat');
   updateExamples('pixivFormat');
+  renderTwitterZipMode(result.twitterZipMode);
 
   const twitterSwitch = document.getElementById('twitterSwitch');
   if (twitterSwitch) {
@@ -359,6 +397,7 @@ async function init() {
   bindSwitch('twitterSwitch', 'twitterSwitchActive');
   bindSwitch('pixivSwitch', 'pixivSwitchActive');
   bindSwitch('notificationSwitch', 'notificationsEnabled');
+  bindTwitterZipMode();
   bindReset();
   bindTabs();
 

@@ -1,6 +1,6 @@
 {
   "name": "download-twitter-pixiv-image",
-  "version": "1.4.2",
+  "version": "1.5.0",
   "description": "Chrome extension for downloading Twitter and Pixiv images",
   "scripts": {
     "build": "node build.config.js",

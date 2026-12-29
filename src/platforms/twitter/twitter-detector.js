@@ -59,7 +59,7 @@ export function isTweetMediaUrl(rawUrl) {
   }
 }
 
-function normalizeMediaPath(rawUrl) {
+export function normalizeMediaPath(rawUrl) {
   const url = new URL(rawUrl, getOrigin());
   const cleanPath = url.pathname.split(':')[0];
   return cleanPath.replace(/\.(jpg|jpeg|png|webp|gif)$/i, '');

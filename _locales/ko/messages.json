@@ -217,5 +217,81 @@
                 "content": "$2"
             }
         }
+    },
+    "twitterZipTitle": {
+        "message": "Twitter 다중 이미지 ZIP"
+    },
+    "twitterZipModeOff": {
+        "message": "끄기"
+    },
+    "twitterZipModeOver4": {
+        "message": "5장 이상"
+    },
+    "twitterZipModeMulti": {
+        "message": "2장 이상"
+    },
+    "twitterZipHint": {
+        "message": "기본적으로 5장 이상을 ZIP으로 묶으며 16MB 초과 시 개별 다운로드로 전환합니다"
+    },
+    "notifZipTitle": {
+        "message": "ZIP 압축 중"
+    },
+    "notifZipFetching": {
+        "message": "가져오는 중 $CURRENT$/$TOTAL$",
+        "placeholders": {
+            "current": {
+                "content": "$1"
+            },
+            "total": {
+                "content": "$2"
+            }
+        }
+    },
+    "notifZipPacking": {
+        "message": "이미지 $TOTAL$장 압축 중…",
+        "placeholders": {
+            "total": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipDoneTitle": {
+        "message": "ZIP 다운로드 시작됨"
+    },
+    "notifZipDoneMessage": {
+        "message": "이미지 $COUNT$장을 ZIP으로 묶었습니다",
+        "placeholders": {
+            "count": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipPartialDoneMessage": {
+        "message": "$OK$장 압축됨 ($MISSING$장 누락)",
+        "placeholders": {
+            "ok": {
+                "content": "$1"
+            },
+            "missing": {
+                "content": "$2"
+            }
+        }
+    },
+    "notifZipAllFailed": {
+        "message": "모든 이미지를 가져오지 못해 ZIP을 생성하지 않았습니다"
+    },
+    "notifZipSinglePartialMessage": {
+        "message": "1장만 다운로드됨 ($MISSING$장 실패)",
+        "placeholders": {
+            "missing": {
+                "content": "$1"
+            }
+        }
+    },
+    "notifZipFallbackSizeTitle": {
+        "message": "개별 다운로드로 전환됨"
+    },
+    "notifZipFallbackSizeMessage": {
+        "message": "총 이미지 크기가 16MB를 초과하여 자동으로 개별 다운로드로 전환했습니다"
     }
 }
